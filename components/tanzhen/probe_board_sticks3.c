@@ -405,7 +405,7 @@ void probe_hal_get_battery(probe_battery_info_t *out)
             info.percent = probe_battery_mv_to_pct(vbat);
             info.charging = ((gpio_in & M5PM1_GPIO0_CHG_STAT) == 0);
             info.usb_powered = (vin >= 4300) || ((pwr_src & 0x01U) != 0);
-            info.flash_allowed = (info.percent >= PROBE_MIN_FLASH_BATTERY_PCT);
+            info.flash_allowed = probe_battery_flash_allowed(&info);
             s_cached = info;
             s_last_ms = now;
         }

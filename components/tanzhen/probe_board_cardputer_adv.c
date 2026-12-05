@@ -13,8 +13,8 @@
 #include <string.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
-#include "driver/ledc.h"
 #include "driver/spi_master.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
@@ -484,24 +484,18 @@ static esp_err_t init_lcd(void)
     ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(s_panel, LCD_GAP_X, LCD_GAP_Y), TAG, "lcd gap");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel, true), TAG, "lcd on");
 
-    const ledc_timer_config_t tcfg = {
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .duty_resolution = LEDC_TIMER_8_BIT,
-        .timer_num = LEDC_TIMER_0,
-        .freq_hz = 4000,
-        .clk_cfg = LEDC_AUTO_CLK,
+    /* G38 is the EN pin of the Stamp-S3A's backlight load switch (AW35122, as on StampS3), not an
+     * LED. The switch soft-starts, so kHz PWM on EN leaves it half on and the panel visibly flickers.
+     * Drive it fully on instead. */
+    const gpio_config_t bl_io = {
+        .pin_bit_mask = 1ULL << LCD_GPIO_BL,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_RETURN_ON_ERROR(ledc_timer_config(&tcfg), TAG, "ledc timer");
-    const ledc_channel_config_t ccfg = {
-        .gpio_num = LCD_GPIO_BL,
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .channel = LEDC_CHANNEL_0,
-        .intr_type = LEDC_INTR_DISABLE,
-        .timer_sel = LEDC_TIMER_0,
-        .duty = 210,
-        .hpoint = 0,
-    };
-    ESP_RETURN_ON_ERROR(ledc_channel_config(&ccfg), TAG, "ledc ch");
+    ESP_RETURN_ON_ERROR(gpio_config(&bl_io), TAG, "backlight gpio");
+    ESP_RETURN_ON_ERROR(gpio_set_level(LCD_GPIO_BL, 1), TAG, "backlight on");
     return ESP_OK;
 }
 
@@ -661,8 +655,10 @@ void probe_hal_get_battery(probe_battery_info_t *out)
             info.valid = true;
             info.vbat_mv = (uint16_t)vbat;
             info.percent = probe_battery_mv_to_pct((uint16_t)vbat);
-            info.flash_allowed = (info.percent >= PROBE_MIN_FLASH_BATTERY_PCT);
-            /* No charger status or VBUS sense line: charging / usb_powered stay false. */
+            /* The board has no VBUS-sense or charger-status line. A USB host (computer) is detected
+             * from USB Serial/JTAG SOF packets; a USB charger or power bank cannot be detected. */
+            info.usb_powered = usb_serial_jtag_is_connected();
+            info.flash_allowed = probe_battery_flash_allowed(&info);
             s_cached = info;
             s_last_ms = now;
         }

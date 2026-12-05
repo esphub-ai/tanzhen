@@ -122,11 +122,11 @@ static int check_flash_battery_guard(char *err, size_t err_len)
 {
     probe_battery_info_t bat;
     probe_hal_get_battery(&bat);
-    if (bat.valid && bat.percent < PROBE_MIN_FLASH_BATTERY_PCT) {
+    if (!probe_battery_flash_allowed(&bat)) {
         set_error(err, err_len,
-                  "battery too low (%u%% < %u%%); charge %s before flashing",
+                  "on battery at %u%% (< %u%%); connect USB power to %s or charge it before flashing",
                   (unsigned)bat.percent, (unsigned)PROBE_MIN_FLASH_BATTERY_PCT, probe_hal_board()->name);
-        log_ring_printf("[probe] Blocked flash/erase: battery %u%% (%u mV) < %u%%\n",
+        log_ring_printf("[probe] Blocked flash/erase: on battery at %u%% (%u mV) < %u%%\n",
                         (unsigned)bat.percent, (unsigned)bat.vbat_mv,
                         (unsigned)PROBE_MIN_FLASH_BATTERY_PCT);
         return -1;

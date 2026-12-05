@@ -112,9 +112,9 @@ static void draw_header(uint16_t *fb, const char *title, const probe_status_t *s
         char btxt[8];
         snprintf(btxt, sizeof(btxt), "%u%%%s",
                  (unsigned)st->battery.percent,
-                 st->battery.charging ? "+" : (st->battery.percent < PROBE_MIN_FLASH_BATTERY_PCT ? "!" : ""));
+                 st->battery.charging ? "+" : (!st->battery.flash_allowed ? "!" : ""));
         uint16_t b_bg = C_GREEN_DK, b_fg = C_GREEN;
-        if (st->battery.percent < PROBE_MIN_FLASH_BATTERY_PCT) {
+        if (!st->battery.flash_allowed) {
             b_bg = C_RED_DK; b_fg = C_RED;
         } else if (st->battery.percent < 50) {
             b_bg = C_AMBER_DK; b_fg = C_AMBER;
