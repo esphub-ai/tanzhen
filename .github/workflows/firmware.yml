@@ -1,0 +1,172 @@
+name: Firmware
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: Optional board ID filter (e.g. seeed-studio/xiao-esp32-s3; leave blank for all boards)
+        type: string
+        required: false
+      version:
+        description: Release version override (semver or 7-40 char lowercase hex SHA; defaults to 12-char commit SHA)
+        type: string
+        required: false
+      publish:
+        description: Publish metadata and firmware releases to EspHub via /v1 API
+        type: boolean
+        default: true
+        required: false
+      promote:
+        description: Promote published releases as latest for each board
+        type: boolean
+        default: true
+        required: false
+
+permissions: {contents: read}
+
+concurrency:
+  group: >-
+    firmware-${{
+      github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) ||
+      (github.ref == 'refs/heads/main' && 'main') ||
+      format('run-{0}', github.run_id)
+    }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Validate & plan
+    runs-on: ubuntu-24.04
+    outputs:
+      sdk_tag: ${{ steps.plan.outputs.sdk_tag }}
+      version: ${{ steps.plan.outputs.version }}
+      targets: ${{ steps.plan.outputs.targets }}
+      sync_metadata: ${{ steps.plan.outputs.sync_metadata }}
+      publish: ${{ steps.plan.outputs.publish }}
+      promote: ${{ steps.plan.outputs.promote }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - name: Validate project
+        run: npm run validate
+      - name: Run unit tests
+        run: npm test
+      - name: Plan builds
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          INPUT_BOARD: ${{ inputs.board }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_PROMOTE: ${{ inputs.promote }}
+        run: node scripts/plan.mjs
+
+  build:
+    name: Build ${{ matrix.board }}
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Artifact name
+        id: name
+        run: echo "slug=$(echo '${{ matrix.board }}' | tr '/' '_')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tanzhen-sccache
+          key: tanzhen-sccache-v1-${{ steps.name.outputs.slug }}-${{ needs.plan.outputs.sdk_tag }}-${{ github.run_id }}
+          restore-keys: |
+            tanzhen-sccache-v1-${{ steps.name.outputs.slug }}-${{ needs.plan.outputs.sdk_tag }}-
+            tanzhen-sccache-v1-${{ steps.name.outputs.slug }}-
+      - name: Install pinned sccache
+        run: |
+          asset=sccache-v0.20.1-x86_64-unknown-linux-musl
+          curl -fsSL "https://github.com/mozilla/sccache/releases/download/v0.20.1/$asset.tar.gz" -o "$RUNNER_TEMP/$asset.tar.gz"
+          echo "c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9  $RUNNER_TEMP/$asset.tar.gz" | sha256sum -c
+          tar xOzf "$RUNNER_TEMP/$asset.tar.gz" "$asset/sccache" > "$RUNNER_TEMP/sccache"
+          chmod +x "$RUNNER_TEMP/sccache"
+      - name: Compile firmware
+        env:
+          BOARD: ${{ matrix.board }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tanzhen-sccache" dist
+          trap 'sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/tanzhen-sccache" dist' EXIT
+          docker run --rm -w /work \
+            -v "$PWD:/work:ro" \
+            -v "$PWD/dist:/out" \
+            -v "$RUNNER_TEMP/sccache:/usr/local/bin/sccache:ro" \
+            -v "$RUNNER_TEMP/tanzhen-sccache:/sccache" \
+            -e SCCACHE_DIR=/sccache \
+            -e SCCACHE_CACHE_SIZE=512M \
+            -e BOARD -e VERSION -e GITHUB_SHA \
+            espressif/idf:v5.5.4 bash -c '
+              set -eo pipefail
+              source "$IDF_PATH/export.sh" >/dev/null
+              python3 scripts/build.py "$BOARD" --version "$VERSION" --revision "$GITHUB_SHA" --out /out --sccache
+              sccache --stop-server || true
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ steps.name.outputs.slug }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to EspHub
+    needs: [plan, build]
+    if: >-
+      ${{ !cancelled() &&
+          needs.plan.outputs.publish == 'true' &&
+          (needs.plan.outputs.targets != '[]' || needs.plan.outputs.sync_metadata == 'true') &&
+          (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+          github.repository == 'esphub-ai/tanzhen' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.targets != '[]'
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: dist
+      - name: Sync project metadata & publish releases
+        env:
+          ESPHUB_API_KEY: ${{ secrets.ESPHUB_API_KEY }}
+          ESPHUB_API_URL: ${{ vars.ESPHUB_API_URL || 'https://api.esphub.ai' }}
+          SYNC_METADATA: ${{ needs.plan.outputs.sync_metadata }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
+          PROMOTE: ${{ needs.plan.outputs.promote }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ESPHUB_API_KEY" ]; then
+            echo "::error::Missing ESPHUB_API_KEY repository secret"
+            exit 1
+          fi
+          if [ "$SYNC_METADATA" = "true" ]; then
+            node scripts/publish.mjs sync
+          fi
+          if [ "$TARGETS" != "[]" ]; then
+            for build_json in dist/*/build.json; do
+              [ -f "$build_json" ] || continue
+              node scripts/publish.mjs release --dir "$(dirname "$build_json")" --promote "$PROMOTE"
+            done
+          fi

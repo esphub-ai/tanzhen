@@ -1,0 +1,16 @@
+{
+  "name": "tanzhen",
+  "version": "1.0.0",
+  "description": "Tanzhen (探针): 1-to-1 ESP32 flasher, debug probe and EspHub serial bridge",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/esphub-ai/tanzhen.git"
+  },
+  "scripts": {
+    "validate": "node scripts/validate.mjs",
+    "test": "node --test tests/*.test.js"
+  }
+}
