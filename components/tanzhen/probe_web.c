@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 
@@ -92,6 +91,15 @@ static esp_err_t handle_cmd(httpd_req_t *req)
     return err;
 }
 
+static int raw_upload_read_cb(uint8_t *buf, size_t len, void *ctx)
+{
+    httpd_req_t *req = (httpd_req_t *)ctx;
+    for (;;) {
+        int r = httpd_req_recv(req, (char *)buf, len);
+        if (r != HTTPD_SOCK_ERR_TIMEOUT) return r;
+    }
+}
+
 /* Raw binary upload from browser/curl: POST /api/flash/raw?offset=0x0&reset=1&label=app.bin */
 static esp_err_t handle_flash_raw(httpd_req_t *req)
 {
@@ -117,29 +125,28 @@ static esp_err_t handle_flash_raw(httpd_req_t *req)
         }
     }
 
-    /* Both supported boards have 8MB Octal PSRAM, so buffering up to 4MB keeps HTTP receive fast and reliable. */
-    uint8_t *buf = (uint8_t *)heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
-        buf = (uint8_t *)malloc(total);
-    }
-    if (!buf) {
-        return send_json_reply(req, "{\"ok\":false,\"error\":\"out of PSRAM for raw upload\"}", 500);
-    }
-
-    size_t got = 0;
-    while (got < total) {
-        int r = httpd_req_recv(req, (char *)(buf + got), total - got);
-        if (r <= 0) {
-            if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
-            free(buf);
-            return ESP_FAIL;
-        }
-        got += (size_t)r;
-    }
-
+    /* With PSRAM (StickS3, XIAO), buffering up to 4MB keeps HTTP receive fast and reliable.
+     * Without PSRAM (Cardputer-Adv), the image is written to the target as it arrives. */
     char err[128] = "";
-    int rc = probe_engine_flash_buffer(offset, buf, total, true, NULL, label, reset_after, err, sizeof(err));
-    free(buf);
+    int rc;
+    uint8_t *buf = (uint8_t *)probe_hal_alloc_large(total);
+    if (buf) {
+        size_t got = 0;
+        while (got < total) {
+            int r = httpd_req_recv(req, (char *)(buf + got), total - got);
+            if (r <= 0) {
+                if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+                free(buf);
+                return ESP_FAIL;
+            }
+            got += (size_t)r;
+        }
+        rc = probe_engine_flash_buffer(offset, buf, total, true, NULL, label, reset_after, err, sizeof(err));
+        free(buf);
+    } else {
+        rc = probe_engine_flash_reader(offset, total, raw_upload_read_cb, req, true, label, reset_after,
+                                       err, sizeof(err));
+    }
 
     char out[256];
     if (rc == 0) {

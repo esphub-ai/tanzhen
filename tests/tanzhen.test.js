@@ -12,7 +12,7 @@ import {
   syncProjectMetadata,
   validateReleaseBuild,
 } from "../scripts/publish.mjs";
-import { defaultRepoUrl, detectImageContentType, repoRoot, validateRepo } from "../scripts/validate.mjs";
+import { defaultRepoUrl, detectImageContentType, loadBoard, repoRoot, validateRepo } from "../scripts/validate.mjs";
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -53,12 +53,16 @@ test("repository validates: root project, boards and their sdkconfig defaults", 
   assert.equal(project.id, "847fb112-f69c-477e-be74-241b775988c9");
   assert.equal(project.name, "Tanzhen");
   assert.equal(project.repo_path, null);
-  assert.deepEqual(project.boards, ["m5stack/sticks3", "seeed-studio/xiao-esp32-s3"]);
+  assert.deepEqual(project.boards, ["m5stack/sticks3", "m5stack/cardputer-adv", "seeed-studio/xiao-esp32-s3"]);
   for (const board of project.boardConfigs) {
     assert.equal(board.soc, "esp32s3");
     assert.equal(board.partitions, "partitions/8mb.csv");
     assert.match(board.symbol, /^TANZHEN_BOARD_/);
   }
+  assert.deepEqual(
+    Object.fromEntries(project.boardConfigs.map((b) => [b.id, b.psram])),
+    { "m5stack/sticks3": true, "m5stack/cardputer-adv": false, "seeed-studio/xiao-esp32-s3": true },
+  );
   assert.equal(project.images.filter((img) => img.is_cover).length, 1);
 });
 
@@ -79,6 +83,15 @@ test("validation rejects undeclared board dirs, missing board config and unknown
       'CONFIG_IDF_TARGET="esp32s3"\nCONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/8mb.csv"\nCONFIG_TANZHEN_BOARD_WIDGET=y\n',
     );
     await assert.rejects(validateRepo({ root: work }), /TANZHEN_BOARD_WIDGET is not defined/);
+
+    const cardputer = join(work, "boards", "m5stack", "cardputer-adv", "sdkconfig.defaults");
+    const cardputerDefaults = await readFile(cardputer, "utf8");
+    await writeFile(cardputer, cardputerDefaults.replace("CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y\n", ""));
+    await assert.rejects(
+      loadBoard("m5stack/cardputer-adv", { root: work }),
+      /without PSRAM must set CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y/,
+    );
+    await writeFile(cardputer, cardputerDefaults);
 
     manifest.boards.push("acme/missing");
     await writeFile(join(work, "project.json"), JSON.stringify(manifest));

@@ -22,6 +22,15 @@ static const probe_board_info_t s_board = {
     .has_display = false,
     .has_battery = false,
     .has_ext5v = false,
+    .default_tx_pin = 5,   /* D4 */
+    .default_rx_pin = 4,   /* D3 */
+    .default_rst_pin = 6,  /* D5 */
+    .default_boot_pin = 7, /* D8 */
+    .default_pwr_pin = 8,  /* D9 */
+    .page_key = NULL,
+    .wiring_title = NULL,
+    .wiring_caption = NULL,
+    .gnd_label = "GND",
 };
 
 static bool s_led_ready = false;
@@ -75,6 +84,24 @@ bool probe_hal_pin_allowed(int gpio)
         return true;
     default:
         return false;
+    }
+}
+
+const char *probe_hal_pin_label(int gpio)
+{
+    switch (gpio) {
+    case 1:  return "D0";
+    case 2:  return "D1";
+    case 3:  return "D2";
+    case 4:  return "D3";
+    case 5:  return "D4";
+    case 6:  return "D5";
+    case 43: return "D6";
+    case 44: return "D7";
+    case 7:  return "D8";
+    case 8:  return "D9";
+    case 9:  return "D10";
+    default: return "";
     }
 }
 

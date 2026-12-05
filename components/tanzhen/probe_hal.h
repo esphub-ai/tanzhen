@@ -12,18 +12,12 @@ extern "C" {
 #define PROBE_CANVAS_W 240
 #define PROBE_CANVAS_H 135
 
-/* RGB565 pre-swapped for SPI ST7789 transmission (and decoded consistently in sim). StickS3 only. */
+/* RGB565 pre-swapped for SPI ST7789 transmission (and decoded consistently in sim). LCD boards only. */
 #define PROBE_RGB565(r, g, b) \
     ((uint16_t)(__builtin_bswap16((((uint16_t)(r) & 0xF8U) << 8) | (((uint16_t)(g) & 0xFCU) << 3) | ((uint16_t)(b) >> 3))))
 
-/* Default control pinout. The same GPIO numbers are exposed on both supported boards and keep
- * clear of strapping pins and UART0 (GPIO43/44, which carry ROM boot output):
- *   StickS3 Hat2-Bus 2.54mm header / XIAO ESP32-S3 D-pins. */
-#define PROBE_DEFAULT_TX_PIN   5  /* Hat2 Pin 2 / XIAO D4 -> Target RX0 */
-#define PROBE_DEFAULT_RX_PIN   4  /* Hat2 Pin 4 / XIAO D3 <- Target TX0 */
-#define PROBE_DEFAULT_RST_PIN  6  /* Hat2 Pin 6 / XIAO D5 -> Target RST/EN (via open-drain / NPN / opto) */
-#define PROBE_DEFAULT_BOOT_PIN 7  /* Hat2 Pin 8 / XIAO D8 -> Target BOOT (via open-drain / NPN / opto) */
-#define PROBE_DEFAULT_PWR_PIN  8  /* Hat2 Pin 9 / XIAO D9 -> Target POWER key opto / external load switch */
+/* Default control pins are per board (probe_board_info_t.default_*_pin): they keep clear of
+ * strapping pins, UART0 (GPIO43/44, which carry ROM boot output) and on-board peripherals. */
 #define PROBE_DEFAULT_BAUD     115200
 #define PROBE_DEFAULT_FLASH_BAUD 460800
 #define PROBE_MIN_FLASH_BATTERY_PCT 30
@@ -37,6 +31,15 @@ typedef struct {
     bool has_display;        /* 240x135 canvas is shown on an LCD */
     bool has_battery;        /* Battery telemetry (and the low-battery flash lock) is available */
     bool has_ext5v;          /* Switchable EXT_5V output rail is available */
+    int default_tx_pin;      /* -> Target RX0 */
+    int default_rx_pin;      /* <- Target TX0 */
+    int default_rst_pin;     /* -> Target RST/EN (via open-drain / NPN / opto) */
+    int default_boot_pin;    /* -> Target BOOT (via open-drain / NPN / opto) */
+    int default_pwr_pin;     /* -> Target POWER key opto / external load switch */
+    const char *page_key;    /* Key that cycles LCD pages (LCD boards), e.g. "KEY1" */
+    const char *wiring_title;   /* LCD wiring page header, e.g. "HAT2 PINS" */
+    const char *wiring_caption; /* LCD wiring page caption, e.g. "StickS3 Hat2 -> Target" */
+    const char *gnd_label;      /* Header pin carrying GND, e.g. "P1" */
 } probe_board_info_t;
 
 typedef struct {
@@ -89,6 +92,8 @@ void probe_hal_delay_ms(uint32_t ms);
 
 /* Safe exposed GPIO validation for the current board (see probe_board_info_t.pin_hint). */
 bool probe_hal_pin_allowed(int gpio);
+/* Short header label of an exposed GPIO (e.g. "P2", "E12", "D4", "GRV"), "" if unknown. */
+const char *probe_hal_pin_label(int gpio);
 
 /* Target UART + control GPIO operations. */
 int probe_hal_target_configure(const probe_pin_config_t *cfg);
@@ -151,7 +156,8 @@ void probe_hal_emit_event(const char *name, const char *json);
 void probe_hal_lock(void);
 void probe_hal_unlock(void);
 
-/* Log ring buffer allocator (prefers PSRAM; both supported boards have 8 MB octal PSRAM). */
+/* Large buffer allocator: PSRAM only, NULL on boards without PSRAM (callers fall back to a
+ * smaller internal-RAM buffer or a streaming path). */
 void *probe_hal_alloc_large(size_t size);
 
 #ifdef __cplusplus

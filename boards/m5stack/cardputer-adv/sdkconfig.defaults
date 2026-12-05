@@ -1,0 +1,14 @@
+# M5Stack Cardputer-Adv: Stamp-S3A (ESP32-S3FN8, 8 MB flash, no PSRAM), ST7789 LCD, TCA8418 keyboard,
+# battery ADC on G10, EXT 2.54-14P + Grove pins.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/8mb.csv"
+# Match the DIO flash mode of the EspHub Launcher on Cardputer boards (see awesome-m5stack-cardputer#8).
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+# No PSRAM: the esphub.sh tunnel uses a private mbedTLS pool in internal RAM, and every TLS session
+# (MQTT, tunnel, flash_url downloads) only holds the buffers it needs.
+CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+CONFIG_TANZHEN_BOARD_CARDPUTER_ADV=y

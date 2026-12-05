@@ -181,7 +181,8 @@ static void render_status_page(uint16_t *fb, const probe_status_t *st)
     if (st->target.mac_str[0]) {
         snprintf(line2, sizeof(line2), "MAC %s", st->target.mac_str);
     } else {
-        snprintf(line2, sizeof(line2), "KEY1:Page  WEB:Probe");
+        const char *page_key = probe_hal_board()->page_key;
+        snprintf(line2, sizeof(line2), "%s:Page  WEB:Probe", page_key ? page_key : "KEY");
     }
     draw_text_trunc(fb, 12, 51, line2, 27, C_TEXT);
 
@@ -201,8 +202,10 @@ static void render_status_page(uint16_t *fb, const probe_status_t *st)
     draw_pill(fb, 6,   83, "RST",  st->rst_asserted ? C_RED_DK : C_CARD,    st->rst_asserted ? C_RED : C_MUTED);
     draw_pill(fb, 46,  83, "BOOT", st->boot_asserted ? C_AMBER_DK : C_CARD, st->boot_asserted ? C_AMBER : C_MUTED);
     draw_pill(fb, 94,  83, "PWR",  st->pwr_asserted ? C_PURPLE : C_CARD,    st->pwr_asserted ? C_TEXT : C_MUTED);
-    draw_pill(fb, 134, 83, "5V",   st->net.ext_5v_enabled ? C_AMBER_DK : C_CARD,
-                                   st->net.ext_5v_enabled ? C_AMBER : C_MUTED);
+    if (probe_hal_board()->has_ext5v) {
+        draw_pill(fb, 134, 83, "5V", st->net.ext_5v_enabled ? C_AMBER_DK : C_CARD,
+                                     st->net.ext_5v_enabled ? C_AMBER : C_MUTED);
+    }
 
     char cnt[20];
     snprintf(cnt, sizeof(cnt), "RX:%uK", (unsigned)(st->rx_bytes / 1024U));
@@ -323,28 +326,35 @@ static void render_serial_page(uint16_t *fb, const probe_status_t *st)
 
 static void render_wiring_page(uint16_t *fb, const probe_status_t *st)
 {
-    draw_header(fb, "HAT2 PINS", st, PROBE_UI_PAGE_WIRING);
+    const probe_board_info_t *board = probe_hal_board();
+    draw_header(fb, board->wiring_title ? board->wiring_title : "PINS", st, PROBE_UI_PAGE_WIRING);
 
     fill_rect(fb, 6, 23, W - 12, 92, C_CARD);
     draw_rect(fb, 6, 23, W - 12, 92, C_BORDER);
 
+    /* Each row: header label (e.g. "P2", "E12"), configured GPIO, target signal. */
     char row[36];
-    draw_text(fb, 12, 28, "StickS3 Hat2 -> Target", C_CYAN, 1);
-    draw_text(fb, 12, 41, "P1  GND    -> GND", C_MUTED, 1);
+    draw_text(fb, 12, 28, board->wiring_caption ? board->wiring_caption : "Probe -> Target", C_CYAN, 1);
+    snprintf(row, sizeof(row), "%-4sGND    -> GND", board->gnd_label ? board->gnd_label : "");
+    draw_text(fb, 12, 41, row, C_MUTED, 1);
 
-    snprintf(row, sizeof(row), "P2  G%-2d TX -> RX0", st->pins.tx_pin);
+    snprintf(row, sizeof(row), "%-4sG%-2d TX -> RX0", probe_hal_pin_label(st->pins.tx_pin), st->pins.tx_pin);
     draw_text(fb, 12, 53, row, C_GREEN, 1);
 
-    snprintf(row, sizeof(row), "P4  G%-2d RX <- TX0", st->pins.rx_pin);
+    snprintf(row, sizeof(row), "%-4sG%-2d RX <- TX0", probe_hal_pin_label(st->pins.rx_pin), st->pins.rx_pin);
     draw_text(fb, 12, 65, row, C_GREEN, 1);
 
-    snprintf(row, sizeof(row), "P6  G%-2d    -> RST (OD)", st->pins.rst_pin);
+    snprintf(row, sizeof(row), "%-4sG%-2d    -> RST (OD)", probe_hal_pin_label(st->pins.rst_pin), st->pins.rst_pin);
     draw_text(fb, 12, 77, row, C_AMBER, 1);
 
-    snprintf(row, sizeof(row), "P8  G%-2d    -> BOOT(OD)", st->pins.boot_pin);
+    snprintf(row, sizeof(row), "%-4sG%-2d    -> BOOT(OD)", probe_hal_pin_label(st->pins.boot_pin), st->pins.boot_pin);
     draw_text(fb, 12, 89, row, C_AMBER, 1);
 
-    snprintf(row, sizeof(row), "P9  G%-2d    -> PWR (OPTO)", st->pins.pwr_pin);
+    if (st->pins.pwr_pin >= 0) {
+        snprintf(row, sizeof(row), "%-4sG%-2d    -> PWR (OPTO)", probe_hal_pin_label(st->pins.pwr_pin), st->pins.pwr_pin);
+    } else {
+        snprintf(row, sizeof(row), "    --     -> PWR (OPTO)");
+    }
     draw_text(fb, 12, 101, row, C_PURPLE, 1);
 
     draw_footer(fb, st);

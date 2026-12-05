@@ -119,7 +119,16 @@ export async function loadBoard(boardId, { root = repoRoot, boardSymbols } = {})
   const symbols = boardSymbols ?? (await loadKconfigBoardSymbols(root));
   if (!symbols.has(symbol)) throw Error(`${boardId}: ${symbol} is not defined in components/tanzhen/Kconfig`);
 
-  return { id: boardId, dir, defaults: defaultsPath, soc, partitions, symbol };
+  // Without PSRAM the esphub.sh tunnel (EH_TUNNEL_CONFIG_NO_PSRAM) needs mbedTLS's private
+  // internal-RAM pool and dynamic record buffers; the default allocator runs out of heap.
+  const psram = config.get("CONFIG_SPIRAM") === "y";
+  if (!psram) {
+    for (const key of ["CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC", "CONFIG_MBEDTLS_DYNAMIC_BUFFER"]) {
+      if (config.get(key) !== "y") throw Error(`${boardId}: boards without PSRAM must set ${key}=y`);
+    }
+  }
+
+  return { id: boardId, dir, defaults: defaultsPath, soc, partitions, symbol, psram };
 }
 
 async function listBoardDirs(root) {

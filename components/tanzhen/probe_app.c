@@ -11,6 +11,7 @@
 #include "cJSON.h"
 #include "eh_agent.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -121,9 +122,14 @@ void tanzhen_main(void)
     eh_cmd_register("probe", "Control target ESP32 via GPIO/UART (status|reset|boot|id|otadata|erase|pwr|ext5v|wifi|cmd)", cli_probe_cmd);
 
     if (probe_web_start(80) == ESP_OK) {
+#if CONFIG_SPIRAM
         eh_tunnel_config_t tcfg = EH_TUNNEL_CONFIG_DEFAULT();
-        tcfg.local_port = 80;
         tcfg.max_streams = 3;
+#else
+        /* No PSRAM (Cardputer-Adv): small stream buffers and a private TLS pool in internal RAM. */
+        eh_tunnel_config_t tcfg = EH_TUNNEL_CONFIG_NO_PSRAM();
+#endif
+        tcfg.local_port = 80;
         esp_err_t terr = eh_tunnel_enable(&tcfg);
         if (terr != ESP_OK) {
             ESP_LOGW(TAG, "eh_tunnel_enable failed (%s); LAN HTTP still active", esp_err_to_name(terr));

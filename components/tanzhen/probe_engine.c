@@ -124,8 +124,8 @@ static int check_flash_battery_guard(char *err, size_t err_len)
     probe_hal_get_battery(&bat);
     if (bat.valid && bat.percent < PROBE_MIN_FLASH_BATTERY_PCT) {
         set_error(err, err_len,
-                  "battery too low (%u%% < %u%%); charge StickS3 before flashing",
-                  (unsigned)bat.percent, (unsigned)PROBE_MIN_FLASH_BATTERY_PCT);
+                  "battery too low (%u%% < %u%%); charge %s before flashing",
+                  (unsigned)bat.percent, (unsigned)PROBE_MIN_FLASH_BATTERY_PCT, probe_hal_board()->name);
         log_ring_printf("[probe] Blocked flash/erase: battery %u%% (%u mV) < %u%%\n",
                         (unsigned)bat.percent, (unsigned)bat.vbat_mv,
                         (unsigned)PROBE_MIN_FLASH_BATTERY_PCT);
@@ -350,12 +350,13 @@ const char *probe_state_name(probe_state_t st)
 
 static void set_default_pins(probe_pin_config_t *cfg)
 {
+    const probe_board_info_t *board = probe_hal_board();
     memset(cfg, 0, sizeof(*cfg));
-    cfg->tx_pin = PROBE_DEFAULT_TX_PIN;
-    cfg->rx_pin = PROBE_DEFAULT_RX_PIN;
-    cfg->rst_pin = PROBE_DEFAULT_RST_PIN;
-    cfg->boot_pin = PROBE_DEFAULT_BOOT_PIN;
-    cfg->pwr_pin = PROBE_DEFAULT_PWR_PIN;
+    cfg->tx_pin = board->default_tx_pin;
+    cfg->rx_pin = board->default_rx_pin;
+    cfg->rst_pin = board->default_rst_pin;
+    cfg->boot_pin = board->default_boot_pin;
+    cfg->pwr_pin = board->default_pwr_pin;
     cfg->console_baud = PROBE_DEFAULT_BAUD;
     cfg->flash_baud = PROBE_DEFAULT_FLASH_BAUD;
     cfg->rst_active_low = true;
@@ -400,7 +401,7 @@ static bool validate_pins(const probe_pin_config_t *cfg, char *err, size_t err_l
 int probe_engine_init(void)
 {
     s_log_ring = (char *)probe_hal_alloc_large(s_log_cap);
-    if (!s_log_ring) {
+    if (!s_log_ring) { /* No PSRAM: keep a smaller ring in internal RAM. */
         s_log_cap = 16 * 1024;
         s_log_ring = (char *)calloc(1, s_log_cap);
     }
@@ -836,39 +837,11 @@ int probe_engine_erase_region(uint32_t offset, uint32_t size, char *err, size_t 
     return 0;
 }
 
-int probe_engine_flash_buffer(uint32_t offset, const uint8_t *data, size_t len,
-                              bool verify_md5, const char *expected_sha256,
-                              const char *label, bool reset_after,
-                              char *err, size_t err_len)
+/* Writes len bytes pulled from read_cb at offset (stub loader, 4-byte padded, optional MD5 verify). */
+static int flash_from_reader(uint32_t offset, size_t len, probe_read_cb_t read_cb, void *read_ctx,
+                             bool verify_md5, const char *label, bool reset_after,
+                             char *err, size_t err_len)
 {
-    if (!data || len == 0) {
-        set_error(err, err_len, "empty flash image");
-        return -1;
-    }
-    if ((offset & 3U) != 0) {
-        set_error(err, err_len, "offset 0x%x must be 4-byte aligned", (unsigned)offset);
-        return -1;
-    }
-    clear_error();
-    set_last_op("flash_buffer");
-    if (check_flash_battery_guard(err, err_len) != 0) {
-        return -1;
-    }
-
-    if (expected_sha256 && expected_sha256[0]) {
-        probe_sha256_ctx_t sha;
-        uint8_t digest[32];
-        char got_hex[65];
-        probe_hal_sha256_init(&sha);
-        probe_hal_sha256_update(&sha, data, len);
-        probe_hal_sha256_final(&sha, digest);
-        sha256_to_hex(digest, got_hex);
-        if (!hex_equals_ci(got_hex, expected_sha256)) {
-            set_error(err, err_len, "sha256 mismatch (got %.12s)", got_hex);
-            return -1;
-        }
-    }
-
     if (ensure_loader_connected(true, err, err_len) != 0) {
         return -1;
     }
@@ -909,7 +882,18 @@ int probe_engine_flash_buffer(uint32_t offset, const uint8_t *data, size_t len,
     while (sent < len) {
         size_t chunk = len - sent;
         if (chunk > FLASH_BLOCK_SIZE) chunk = FLASH_BLOCK_SIZE;
-        memcpy(blk, data + sent, chunk);
+        for (size_t got = 0; got < chunk;) {
+            int r = read_cb(blk + got, chunk - got, read_ctx);
+            if (r <= 0) {
+                set_error(err, err_len, "image read failed @ 0x%x", (unsigned)(offset + sent + got));
+                probe_hal_lock();
+                s_progress.active = false;
+                s_state = PROBE_STATE_ERROR;
+                probe_hal_unlock();
+                return -1;
+            }
+            got += (size_t)r;
+        }
         size_t write_sz = chunk;
         if (sent + chunk == len && (write_sz & 3U) != 0) {
             size_t aligned = (write_sz + 3U) & ~3U;
@@ -962,6 +946,79 @@ int probe_engine_flash_buffer(uint32_t offset, const uint8_t *data, size_t len,
         probe_engine_reset();
     }
     return 0;
+}
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    size_t pos;
+} mem_reader_t;
+
+static int mem_read_cb(uint8_t *buf, size_t len, void *vctx)
+{
+    mem_reader_t *m = (mem_reader_t *)vctx;
+    size_t n = m->len - m->pos;
+    if (n > len) n = len;
+    memcpy(buf, m->data + m->pos, n);
+    m->pos += n;
+    return (int)n;
+}
+
+int probe_engine_flash_buffer(uint32_t offset, const uint8_t *data, size_t len,
+                              bool verify_md5, const char *expected_sha256,
+                              const char *label, bool reset_after,
+                              char *err, size_t err_len)
+{
+    if (!data || len == 0) {
+        set_error(err, err_len, "empty flash image");
+        return -1;
+    }
+    if ((offset & 3U) != 0) {
+        set_error(err, err_len, "offset 0x%x must be 4-byte aligned", (unsigned)offset);
+        return -1;
+    }
+    clear_error();
+    set_last_op("flash_buffer");
+    if (check_flash_battery_guard(err, err_len) != 0) {
+        return -1;
+    }
+
+    if (expected_sha256 && expected_sha256[0]) {
+        probe_sha256_ctx_t sha;
+        uint8_t digest[32];
+        char got_hex[65];
+        probe_hal_sha256_init(&sha);
+        probe_hal_sha256_update(&sha, data, len);
+        probe_hal_sha256_final(&sha, digest);
+        sha256_to_hex(digest, got_hex);
+        if (!hex_equals_ci(got_hex, expected_sha256)) {
+            set_error(err, err_len, "sha256 mismatch (got %.12s)", got_hex);
+            return -1;
+        }
+    }
+
+    mem_reader_t reader = {.data = data, .len = len, .pos = 0};
+    return flash_from_reader(offset, len, mem_read_cb, &reader, verify_md5, label, reset_after, err, err_len);
+}
+
+int probe_engine_flash_reader(uint32_t offset, size_t len, probe_read_cb_t read_cb, void *read_ctx,
+                              bool verify_md5, const char *label, bool reset_after,
+                              char *err, size_t err_len)
+{
+    if (!read_cb || len == 0) {
+        set_error(err, err_len, "empty flash image");
+        return -1;
+    }
+    if ((offset & 3U) != 0) {
+        set_error(err, err_len, "offset 0x%x must be 4-byte aligned", (unsigned)offset);
+        return -1;
+    }
+    clear_error();
+    set_last_op("flash_buffer");
+    if (check_flash_battery_guard(err, err_len) != 0) {
+        return -1;
+    }
+    return flash_from_reader(offset, len, read_cb, read_ctx, verify_md5, label, reset_after, err, err_len);
 }
 
 /* ---- Streaming HTTP -> Flash ------------------------------------------------------- */

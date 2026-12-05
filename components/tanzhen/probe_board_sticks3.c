@@ -82,6 +82,15 @@ static const probe_board_info_t s_board = {
     .has_display = true,
     .has_battery = true,
     .has_ext5v = true,
+    .default_tx_pin = 5,   /* Hat2 P2 */
+    .default_rx_pin = 4,   /* Hat2 P4 */
+    .default_rst_pin = 6,  /* Hat2 P6 */
+    .default_boot_pin = 7, /* Hat2 P8 */
+    .default_pwr_pin = 8,  /* Hat2 P9 */
+    .page_key = "KEY1",
+    .wiring_title = "HAT2 PINS",
+    .wiring_caption = "StickS3 Hat2 -> Target",
+    .gnd_label = "P1",
 };
 
 const probe_board_info_t *probe_hal_board(void)
@@ -279,6 +288,24 @@ bool probe_hal_pin_allowed(int gpio)
         return true;
     default:
         return false;
+    }
+}
+
+const char *probe_hal_pin_label(int gpio)
+{
+    /* Hat2-Bus: P2=G5 P4=G4 P6=G6 P7=G1 P8=G7 P9=G8 P10=G43 P12=G44 P14=G2; PORT.A: G9/G10. */
+    switch (gpio) {
+    case 5:  return "P2";
+    case 4:  return "P4";
+    case 6:  return "P6";
+    case 1:  return "P7";
+    case 7:  return "P8";
+    case 8:  return "P9";
+    case 43: return "P10";
+    case 44: return "P12";
+    case 2:  return "P14";
+    case 9:  case 10: return "GRV";
+    default: return "";
     }
 }
 

@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define PROBE_LOG_RING_SIZE   (64 * 1024)
+#define PROBE_LOG_RING_SIZE   (64 * 1024) /* in PSRAM; 16 KB in internal RAM on boards without PSRAM */
 #define PROBE_MAX_PLAN_FILES  8
 
 typedef enum {
@@ -120,6 +120,12 @@ int probe_engine_erase_region(uint32_t offset, uint32_t size, char *err, size_t 
 int probe_engine_flash_buffer(uint32_t offset, const uint8_t *data, size_t len,
                               bool verify_md5, const char *expected_sha256,
                               const char *label, bool reset_after,
+                              char *err, size_t err_len);
+/* Streaming variant for boards without PSRAM: read_cb fills up to len bytes of the image and
+ * returns how many it wrote (>0), or <=0 on error. The image is written as it arrives. */
+typedef int (*probe_read_cb_t)(uint8_t *buf, size_t len, void *ctx);
+int probe_engine_flash_reader(uint32_t offset, size_t len, probe_read_cb_t read_cb, void *read_ctx,
+                              bool verify_md5, const char *label, bool reset_after,
                               char *err, size_t err_len);
 int probe_engine_flash_url(const probe_plan_file_t *file, bool erase_all,
                            bool reset_after, bool use_stub, uint32_t baud_rate,
