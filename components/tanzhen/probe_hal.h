@@ -149,6 +149,14 @@ void probe_hal_indicate(bool online, bool busy, bool error);
 /* Network / EspHub status, battery telemetry, and event reporting. */
 void probe_hal_get_net_info(probe_net_info_t *out);
 void probe_hal_get_battery(probe_battery_info_t *out);
+
+/* Low-battery flash lock policy, shared by every board: flashing / erasing is only blocked while the
+ * probe runs on battery below PROBE_MIN_FLASH_BATTERY_PCT. External (USB) power or an unreadable
+ * battery never blocks it. */
+static inline bool probe_battery_flash_allowed(const probe_battery_info_t *b)
+{
+    return !b->valid || b->usb_powered || b->percent >= PROBE_MIN_FLASH_BATTERY_PCT;
+}
 uint8_t probe_battery_mv_to_pct(uint16_t mv);
 void probe_hal_emit_event(const char *name, const char *json);
 

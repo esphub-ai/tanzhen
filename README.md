@@ -94,12 +94,18 @@ All pins and baud rates can be reconfigured at runtime via `{"op":"pins",...}` (
 | `serial_cmd` / `serial_send` | `{"op":"serial_cmd","line":"version"}` | Send Launcher/app serial command and capture reply |
 | `logs` / `logs_clear` | `{"op":"logs","after":0,"limit":4096}` | Read or clear target UART0 log buffer |
 
-## Battery Telemetry & Low-Battery Flash Lock (`< 30%`, StickS3 and Cardputer-Adv)
+## Battery Telemetry & Low-Battery Flash Lock (`< 30%` on battery only)
 
-StickS3 reads real-time battery voltage (`VBAT`), USB input (`VIN`), and charging status (`PM1_G0`) from its onboard **M5PM1** PMIC. Cardputer-Adv reads the battery voltage through its `G10` ADC divider; it has no charge-status or USB-sense line, so `battery.charging` and `battery.usb_powered` stay `false`, and a reading below 2.5 V (power switch off, running from USB) is reported as unavailable and does not block flashing.
+The lock only applies while the probe **runs on battery**. With USB power connected, or on boards without a battery gauge (XIAO), flashing is never blocked.
 
-- Live battery percentage (`%`, voltage, charging state) is shown in the **LCD top header**, **Web Console top bar**, and **`status` MQTT/HTTP JSON** (`battery.percent`, `battery.vbat_mv`, `battery.charging`, `battery.flash_allowed`).
-- When battery drops **below 30%**, all destructive flash/erase operations (`flash_url`, `flash_plan`, `flash_b64`, `/api/flash/raw`, `erase_flash`, `erase_region`) are automatically blocked on-device (and disabled in the Web UI) to prevent bricking a target board mid-flash. Non-destructive operations (`status`, `probe`, `read_otadata`, `reset`, `serial_cmd`, `eh_wifi`, `logs`) remain available.
+| Board | Battery reading | How "USB powered" is detected |
+| --- | --- | --- |
+| StickS3 | `VBAT`, `VIN` and charging status (`PM1_G0`) from the **M5PM1** PMIC | M5PM1 `VIN` ≥ 4.3 V or its power-source flag: any USB source, including chargers and power banks |
+| Cardputer-Adv | Battery voltage through the `G10` ADC divider (no charge-status line, so `battery.charging` stays `false`) | USB Serial/JTAG SOF packets, i.e. a **USB host such as a computer**. The board has no VBUS-sense line, so a plain USB charger or power bank cannot be detected and the lock still applies below 30%. A reading below 2.5 V (power switch off) is reported as unavailable and does not block flashing. |
+| XIAO ESP32-S3 | None | Not needed: never blocks flashing |
+
+- Live battery percentage (`%`, voltage, charging / USB state) is shown in the **LCD top header**, **Web Console top bar**, and **`status` MQTT/HTTP JSON** (`battery.percent`, `battery.vbat_mv`, `battery.charging`, `battery.usb`, `battery.flash_allowed`).
+- When the probe is on battery **below 30%**, all destructive flash/erase operations (`flash_url`, `flash_plan`, `flash_b64`, `/api/flash/raw`, `erase_flash`, `erase_region`) are blocked on-device (and disabled in the Web UI) to prevent bricking a target board mid-flash. Connecting USB power lifts the lock immediately. Non-destructive operations (`status`, `probe`, `read_otadata`, `reset`, `serial_cmd`, `eh_wifi`, `logs`) remain available.
 
 ## On-Device LCD & Buttons (StickS3, Cardputer-Adv)
 
