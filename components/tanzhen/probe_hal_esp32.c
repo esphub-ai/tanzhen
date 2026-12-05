@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: MIT
+#include "probe_hal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "driver/gpio.h"
+#include "driver/uart.h"
+#include "eh_agent.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "mbedtls/sha256.h"
+#include "nvs.h"
+
+static const char *TAG = "probe_hal";
+
+#define TARGET_UART_NUM UART_NUM_1
+
+#define NVS_PROBE_NS   "esp_probe" /* Kept from ESP Probe so saved pin configs survive updates */
+#define NVS_PROBE_PINS "pins_v1"
+
+static SemaphoreHandle_t s_lock;
+static probe_pin_config_t s_cfg;
+static bool s_uart_installed = false;
+static bool s_rst_state = false;
+static bool s_boot_state = false;
+static bool s_pwr_state = false;
+
+int probe_hal_init(void)
+{
+    s_lock = xSemaphoreCreateRecursiveMutex();
+    if (!s_lock) return -1;
+    if (probe_hal_board_init() != 0) {
+        ESP_LOGE(TAG, "board init failed (%s)", probe_hal_board()->name);
+        return -1;
+    }
+    return 0;
+}
+
+uint64_t probe_hal_millis(void)
+{
+    return (uint64_t)(esp_timer_get_time() / 1000ULL);
+}
+
+void probe_hal_delay_ms(uint32_t ms)
+{
+    vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+static void configure_ctrl_gpio(int pin, bool active_low, bool asserted)
+{
+    if (pin < 0) return;
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << pin,
+        .mode = active_low ? GPIO_MODE_OUTPUT_OD : GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+    int level = active_low ? (asserted ? 0 : 1) : (asserted ? 1 : 0);
+    gpio_set_level((gpio_num_t)pin, level);
+}
+
+int probe_hal_target_configure(const probe_pin_config_t *cfg)
+{
+    if (!cfg) return -1;
+    s_cfg = *cfg;
+
+    if (s_uart_installed) {
+        uart_driver_delete(TARGET_UART_NUM);
+        s_uart_installed = false;
+    }
+
+    uart_config_t ucfg = {
+        .baud_rate = (int)cfg->console_baud,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    if (uart_driver_install(TARGET_UART_NUM, 8192, 4096, 0, NULL, 0) != ESP_OK) return -1;
+    if (uart_param_config(TARGET_UART_NUM, &ucfg) != ESP_OK) return -1;
+    if (uart_set_pin(TARGET_UART_NUM, cfg->tx_pin, cfg->rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
+        return -1;
+    }
+    s_uart_installed = true;
+
+    s_rst_state = false;
+    s_boot_state = false;
+    s_pwr_state = false;
+    configure_ctrl_gpio(cfg->rst_pin, cfg->rst_active_low, false);
+    configure_ctrl_gpio(cfg->boot_pin, cfg->boot_active_low, false);
+    if (cfg->pwr_pin >= 0) {
+        configure_ctrl_gpio(cfg->pwr_pin, !cfg->pwr_active_high, false);
+    }
+    return 0;
+}
+
+int probe_hal_uart_set_baud(uint32_t baud)
+{
+    if (!s_uart_installed) return -1;
+    return uart_set_baudrate(TARGET_UART_NUM, baud) == ESP_OK ? 0 : -1;
+}
+
+int probe_hal_uart_write(const uint8_t *data, size_t len, uint32_t timeout_ms)
+{
+    if (!s_uart_installed) return -1;
+    int wr = uart_write_bytes(TARGET_UART_NUM, (const char *)data, len);
+    if (wr > 0 && timeout_ms > 0) {
+        uart_wait_tx_done(TARGET_UART_NUM, pdMS_TO_TICKS(timeout_ms));
+    }
+    return wr;
+}
+
+int probe_hal_uart_read(uint8_t *buf, size_t len, uint32_t timeout_ms)
+{
+    if (!s_uart_installed) return -1;
+    return uart_read_bytes(TARGET_UART_NUM, buf, len, pdMS_TO_TICKS(timeout_ms));
+}
+
+void probe_hal_uart_flush_rx(void)
+{
+    if (s_uart_installed) {
+        uart_flush_input(TARGET_UART_NUM);
+    }
+}
+
+void probe_hal_uart_set_hiz(bool hiz)
+{
+    if (hiz) {
+        if (s_uart_installed) {
+            uart_driver_delete(TARGET_UART_NUM);
+            s_uart_installed = false;
+        }
+        gpio_config_t io = {
+            .pin_bit_mask = (1ULL << s_cfg.tx_pin) | (1ULL << s_cfg.rx_pin),
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        gpio_config(&io);
+    } else if (!s_uart_installed) {
+        probe_hal_target_configure(&s_cfg);
+    }
+}
+
+void probe_hal_set_rst(bool asserted)
+{
+    s_rst_state = asserted;
+    int level = s_cfg.rst_active_low ? (asserted ? 0 : 1) : (asserted ? 1 : 0);
+    gpio_set_level((gpio_num_t)s_cfg.rst_pin, level);
+}
+
+void probe_hal_set_boot(bool asserted)
+{
+    s_boot_state = asserted;
+    int level = s_cfg.boot_active_low ? (asserted ? 0 : 1) : (asserted ? 1 : 0);
+    gpio_set_level((gpio_num_t)s_cfg.boot_pin, level);
+}
+
+void probe_hal_set_pwr(bool asserted)
+{
+    if (s_cfg.pwr_pin < 0) return;
+    s_pwr_state = asserted;
+    int level = s_cfg.pwr_active_high ? (asserted ? 1 : 0) : (asserted ? 0 : 1);
+    gpio_set_level((gpio_num_t)s_cfg.pwr_pin, level);
+}
+
+bool probe_hal_get_rst(void)  { return s_rst_state; }
+bool probe_hal_get_boot(void) { return s_boot_state; }
+bool probe_hal_get_pwr(void)  { return s_pwr_state; }
+
+int probe_hal_config_load(probe_pin_config_t *cfg)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_PROBE_NS, NVS_READONLY, &h) != ESP_OK) return -1;
+    size_t sz = sizeof(*cfg);
+    esp_err_t err = nvs_get_blob(h, NVS_PROBE_PINS, cfg, &sz);
+    nvs_close(h);
+    return (err == ESP_OK && sz == sizeof(*cfg)) ? 0 : -1;
+}
+
+int probe_hal_config_save(const probe_pin_config_t *cfg)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_PROBE_NS, NVS_READWRITE, &h) != ESP_OK) return -1;
+    esp_err_t err = nvs_set_blob(h, NVS_PROBE_PINS, cfg, sizeof(*cfg));
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK ? 0 : -1;
+}
+
+int probe_hal_http_stream(const char *url,
+                          const char *auth_header,
+                          probe_http_chunk_cb_t cb,
+                          void *ctx,
+                          int *out_status_code,
+                          size_t *out_bytes_read)
+{
+    esp_http_client_config_t hcfg = {
+        .url = url,
+        .timeout_ms = 20000,
+        .buffer_size = 4096,
+        .buffer_size_tx = 1024,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .max_redirection_count = 4,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
+    if (!client) return -1;
+
+    if (auth_header && auth_header[0]) {
+        esp_http_client_set_header(client, "Authorization", auth_header);
+    }
+
+    int rc = -1;
+    size_t total_read = 0;
+    if (esp_http_client_open(client, 0) == ESP_OK) {
+        int content_len = (int)esp_http_client_fetch_headers(client);
+        int status = esp_http_client_get_status_code(client);
+        if (out_status_code) *out_status_code = status;
+        if (status >= 200 && status < 300) {
+            uint8_t *buf = (uint8_t *)malloc(4096);
+            if (buf) {
+                rc = 0;
+                for (;;) {
+                    int n = esp_http_client_read(client, (char *)buf, 4096);
+                    if (n < 0) {
+                        rc = -1;
+                        break;
+                    }
+                    if (n == 0) break;
+                    total_read += (size_t)n;
+                    if (cb && cb(buf, (size_t)n, content_len, ctx) != 0) {
+                        rc = -1;
+                        break;
+                    }
+                }
+                free(buf);
+            }
+        }
+        esp_http_client_close(client);
+    }
+    esp_http_client_cleanup(client);
+    if (out_bytes_read) *out_bytes_read = total_read;
+    return rc;
+}
+
+void probe_hal_sha256_init(probe_sha256_ctx_t *ctx)
+{
+    _Static_assert(sizeof(mbedtls_sha256_context) <= sizeof(ctx->opaque),
+                   "probe_sha256_ctx_t opaque buffer too small");
+    mbedtls_sha256_context *m = (mbedtls_sha256_context *)ctx->opaque;
+    mbedtls_sha256_init(m);
+    mbedtls_sha256_starts(m, 0);
+}
+
+void probe_hal_sha256_update(probe_sha256_ctx_t *ctx, const uint8_t *data, size_t len)
+{
+    mbedtls_sha256_context *m = (mbedtls_sha256_context *)ctx->opaque;
+    mbedtls_sha256_update(m, data, len);
+}
+
+void probe_hal_sha256_final(probe_sha256_ctx_t *ctx, uint8_t out32[32])
+{
+    mbedtls_sha256_context *m = (mbedtls_sha256_context *)ctx->opaque;
+    mbedtls_sha256_finish(m, out32);
+    mbedtls_sha256_free(m);
+}
+
+void probe_hal_get_net_info(probe_net_info_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->hub_connected = eh_connected();
+    out->tunnel_active = eh_tunnel_active();
+    out->ext_5v_enabled = probe_hal_get_ext5v();
+
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (sta) {
+        esp_netif_ip_info_t ip;
+        if (esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.ip.addr != 0) {
+            out->wifi_connected = true;
+            snprintf(out->ip_addr, sizeof(out->ip_addr), IPSTR, IP2STR(&ip.ip));
+        }
+    }
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        snprintf(out->ssid, sizeof(out->ssid), "%s", (const char *)ap.ssid);
+    }
+}
+
+void probe_hal_emit_event(const char *name, const char *json)
+{
+    eh_event(name, json);
+}
+
+void probe_hal_lock(void)
+{
+    if (s_lock) xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+}
+
+void probe_hal_unlock(void)
+{
+    if (s_lock) xSemaphoreGiveRecursive(s_lock);
+}
+
+void *probe_hal_alloc_large(size_t size)
+{
+    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}

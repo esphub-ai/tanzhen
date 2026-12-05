@@ -1,0 +1,20 @@
+menu "Tanzhen"
+
+    choice TANZHEN_BOARD
+        prompt "Board"
+        default TANZHEN_BOARD_STICKS3
+        help
+            The board Tanzhen runs on. Each boards/<vendor>/<board>/sdkconfig.defaults selects one.
+
+        config TANZHEN_BOARD_STICKS3
+            bool "M5Stack StickS3 (ST7789 LCD, M5PM1 PMIC, KEY1/KEY2, Hat2 + Grove)"
+            depends on IDF_TARGET_ESP32S3
+        config TANZHEN_BOARD_XIAO_ESP32S3
+            bool "Seeed Studio XIAO ESP32-S3 (headless, user LED on GPIO21, D0-D10)"
+            depends on IDF_TARGET_ESP32S3
+        config TANZHEN_BOARD_CARDPUTER_ADV
+            bool "M5Stack Cardputer-Adv (ST7789 LCD, TCA8418 keyboard, battery ADC, EXT + Grove)"
+            depends on IDF_TARGET_ESP32S3
+    endchoice
+
+endmenu

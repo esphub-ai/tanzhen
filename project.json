@@ -1,0 +1,37 @@
+{
+  "id": "847fb112-f69c-477e-be74-241b775988c9",
+  "name": "Tanzhen",
+  "description": "Tanzhen (探针, \"probe\") is a 1-to-1 GPIO/UART ESP32 flasher and EspHub serial console bridge that runs on M5Stack StickS3, M5Stack Cardputer-Adv and Seeed Studio XIAO ESP32-S3. It controls a target board's RST, BOOT, POWER, and (StickS3) optional EXT_5V via header GPIOs; flashes ESP32/S2/S3/C2/C3/C5/C6/C61/H2/P4/S31 over UART using espressif/esp-serial-flasher (HTTP streaming multi-file plans, raw .bin upload, otadata reader, MD5/SHA-256 verify); bridges EH-WIFI and Launcher serial commands; and exposes a unified MQTT/CLI API and embedded Web Console over LAN and EspHub Tunnel. StickS3 and Cardputer-Adv add a live 240x135 LCD monitor and battery-guarded flashing; the headless XIAO reports status on its user LED.",
+  "boards": [
+    "m5stack/sticks3",
+    "m5stack/cardputer-adv",
+    "seeed-studio/xiao-esp32-s3"
+  ],
+  "images": [
+    {
+      "file": "images/cover.png",
+      "is_cover": true
+    },
+    {
+      "file": "images/screen2.png"
+    },
+    {
+      "file": "images/screen3.png"
+    },
+    {
+      "file": "images/screen4.png"
+    },
+    {
+      "file": "images/xiao-web-console.png"
+    },
+    {
+      "file": "images/cardputer-adv-pins.png"
+    }
+  ],
+  "tags": [
+    "tool",
+    "flasher",
+    "uart"
+  ],
+  "author_id": "esphub"
+}
