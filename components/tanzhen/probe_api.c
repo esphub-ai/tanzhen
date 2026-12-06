@@ -192,6 +192,7 @@ static cJSON *build_status_object(bool compact)
     cJSON *m = cJSON_AddObjectToObject(root, "mem");
     cJSON_AddNumberToObject(m, "heap_free", mem.heap_free);
     cJSON_AddNumberToObject(m, "heap_min", mem.heap_min_free);
+    cJSON_AddNumberToObject(m, "heap_largest", mem.heap_largest);
     cJSON_AddNumberToObject(m, "stack_min_mqtt", mem.stack_min_mqtt);
     cJSON_AddNumberToObject(m, "stack_min_web", mem.stack_min_web);
     return root;

@@ -180,10 +180,14 @@ typedef struct {
     int stack_min_web;
     uint32_t heap_free;
     uint32_t heap_min_free;
+    uint32_t heap_largest; /* Largest free internal block: TLS records need ~16.7 KB contiguous */
 } probe_mem_stats_t;
 /* Call after handling an API request: records the calling task's stack high-water mark. */
 void probe_hal_note_task_stack(void);
 void probe_hal_get_mem_stats(probe_mem_stats_t *out);
+
+/* esphub.sh tunnel for the web console, enabled once at boot. Returns 0 when enabled. */
+int probe_hal_tunnel_start(uint16_t local_port);
 
 /* Large buffer allocator: PSRAM only, NULL on boards without PSRAM (callers fall back to a
  * smaller internal-RAM buffer or a streaming path). */
