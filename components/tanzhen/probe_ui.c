@@ -8,31 +8,52 @@
 #define W PROBE_CANVAS_W
 #define H PROBE_CANVAS_H
 
-/* Hardware instrument palette (dark slate + crisp telemetry accents). */
-#define C_BG        PROBE_RGB565(13, 17, 23)
-#define C_BAR       PROBE_RGB565(22, 27, 34)
-#define C_CARD      PROBE_RGB565(28, 34, 44)
-#define C_BORDER    PROBE_RGB565(56, 68, 84)
-#define C_TEXT      PROBE_RGB565(235, 240, 246)
-#define C_MUTED     PROBE_RGB565(139, 152, 168)
-#define C_GREEN     PROBE_RGB565(46, 213, 115)
-#define C_GREEN_DK  PROBE_RGB565(20, 66, 40)
-#define C_CYAN      PROBE_RGB565(56, 189, 248)
-#define C_CYAN_DK   PROBE_RGB565(18, 56, 78)
-#define C_AMBER     PROBE_RGB565(251, 191, 36)
-#define C_AMBER_DK  PROBE_RGB565(74, 54, 14)
-#define C_RED       PROBE_RGB565(248, 113, 113)
-#define C_RED_DK    PROBE_RGB565(78, 24, 28)
-#define C_PURPLE    PROBE_RGB565(167, 139, 250)
+/* Hardware instrument palette (dark slate + crisp telemetry accents). The canvas stores
+ * these indices; boards map them to RGB565 with PROBE_PX_TO_RGB565(). */
+enum {
+    C_BG,
+    C_BAR,
+    C_CARD,
+    C_BORDER,
+    C_TEXT,
+    C_MUTED,
+    C_GREEN,
+    C_GREEN_DK,
+    C_CYAN,
+    C_CYAN_DK,
+    C_AMBER,
+    C_AMBER_DK,
+    C_RED,
+    C_RED_DK,
+    C_PURPLE,
+};
 
-static inline void put_px(uint16_t *fb, int x, int y, uint16_t col)
+const uint16_t probe_palette[PROBE_PALETTE_SIZE] = {
+    [C_BG] = PROBE_RGB565(13, 17, 23),
+    [C_BAR] = PROBE_RGB565(22, 27, 34),
+    [C_CARD] = PROBE_RGB565(28, 34, 44),
+    [C_BORDER] = PROBE_RGB565(56, 68, 84),
+    [C_TEXT] = PROBE_RGB565(235, 240, 246),
+    [C_MUTED] = PROBE_RGB565(139, 152, 168),
+    [C_GREEN] = PROBE_RGB565(46, 213, 115),
+    [C_GREEN_DK] = PROBE_RGB565(20, 66, 40),
+    [C_CYAN] = PROBE_RGB565(56, 189, 248),
+    [C_CYAN_DK] = PROBE_RGB565(18, 56, 78),
+    [C_AMBER] = PROBE_RGB565(251, 191, 36),
+    [C_AMBER_DK] = PROBE_RGB565(74, 54, 14),
+    [C_RED] = PROBE_RGB565(248, 113, 113),
+    [C_RED_DK] = PROBE_RGB565(78, 24, 28),
+    [C_PURPLE] = PROBE_RGB565(167, 139, 250),
+};
+
+static inline void put_px(probe_px_t *fb, int x, int y, probe_px_t col)
 {
     if ((unsigned)x < W && (unsigned)y < H) {
         fb[y * W + x] = col;
     }
 }
 
-static void fill_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t col)
+static void fill_rect(probe_px_t *fb, int x, int y, int w, int h, probe_px_t col)
 {
     if (w <= 0 || h <= 0) return;
     int x0 = x < 0 ? 0 : x;
@@ -40,14 +61,14 @@ static void fill_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t col)
     int x1 = x + w > W ? W : x + w;
     int y1 = y + h > H ? H : y + h;
     for (int yy = y0; yy < y1; ++yy) {
-        uint16_t *row = fb + yy * W;
+        probe_px_t *row = fb + yy * W;
         for (int xx = x0; xx < x1; ++xx) {
             row[xx] = col;
         }
     }
 }
 
-static void draw_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t col)
+static void draw_rect(probe_px_t *fb, int x, int y, int w, int h, probe_px_t col)
 {
     fill_rect(fb, x, y, w, 1, col);
     fill_rect(fb, x, y + h - 1, w, 1, col);
@@ -55,7 +76,7 @@ static void draw_rect(uint16_t *fb, int x, int y, int w, int h, uint16_t col)
     fill_rect(fb, x + w - 1, y, 1, h, col);
 }
 
-static void draw_char(uint16_t *fb, int x, int y, char c, uint16_t fg, int scale)
+static void draw_char(probe_px_t *fb, int x, int y, char c, probe_px_t fg, int scale)
 {
     unsigned char uc = (unsigned char)c;
     if (uc > 127) uc = '?';
@@ -74,7 +95,7 @@ static void draw_char(uint16_t *fb, int x, int y, char c, uint16_t fg, int scale
     }
 }
 
-static void draw_text(uint16_t *fb, int x, int y, const char *s, uint16_t fg, int scale)
+static void draw_text(probe_px_t *fb, int x, int y, const char *s, probe_px_t fg, int scale)
 {
     if (!s) return;
     int adv = 8 * scale;
@@ -84,7 +105,7 @@ static void draw_text(uint16_t *fb, int x, int y, const char *s, uint16_t fg, in
     }
 }
 
-static void draw_text_trunc(uint16_t *fb, int x, int y, const char *s, int max_chars, uint16_t fg)
+static void draw_text_trunc(probe_px_t *fb, int x, int y, const char *s, int max_chars, probe_px_t fg)
 {
     if (!s) return;
     for (int i = 0; i < max_chars && s[i] && x < W - 7; ++i) {
@@ -93,7 +114,7 @@ static void draw_text_trunc(uint16_t *fb, int x, int y, const char *s, int max_c
     }
 }
 
-static void draw_pill(uint16_t *fb, int x, int y, const char *label, uint16_t bg, uint16_t fg)
+static void draw_pill(probe_px_t *fb, int x, int y, const char *label, probe_px_t bg, probe_px_t fg)
 {
     int len = (int)strlen(label);
     int pw = len * 8 + 8;
@@ -102,7 +123,7 @@ static void draw_pill(uint16_t *fb, int x, int y, const char *label, uint16_t bg
     draw_text(fb, x + 4, y + 2, label, fg, 1);
 }
 
-static void draw_header(uint16_t *fb, const char *title, const probe_status_t *st, probe_ui_page_t page)
+static void draw_header(probe_px_t *fb, const char *title, const probe_status_t *st, probe_ui_page_t page)
 {
     fill_rect(fb, 0, 0, W, 18, C_BAR);
     fill_rect(fb, 0, 18, W, 1, C_BORDER);
@@ -113,7 +134,7 @@ static void draw_header(uint16_t *fb, const char *title, const probe_status_t *s
         snprintf(btxt, sizeof(btxt), "%u%%%s",
                  (unsigned)st->battery.percent,
                  st->battery.charging ? "+" : (!st->battery.flash_allowed ? "!" : ""));
-        uint16_t b_bg = C_GREEN_DK, b_fg = C_GREEN;
+        probe_px_t b_bg = C_GREEN_DK, b_fg = C_GREEN;
         if (!st->battery.flash_allowed) {
             b_bg = C_RED_DK; b_fg = C_RED;
         } else if (st->battery.percent < 50) {
@@ -123,7 +144,7 @@ static void draw_header(uint16_t *fb, const char *title, const probe_status_t *s
     }
 
     const char *badge = "CONS";
-    uint16_t b_bg = C_GREEN_DK, b_fg = C_GREEN;
+    probe_px_t b_bg = C_GREEN_DK, b_fg = C_GREEN;
     switch (st->state) {
     case PROBE_STATE_BOOT_MODE:
         badge = "BOOT"; b_bg = C_AMBER_DK; b_fg = C_AMBER; break;
@@ -143,7 +164,7 @@ static void draw_header(uint16_t *fb, const char *title, const probe_status_t *s
     draw_text(fb, 208, 5, pg, C_MUTED, 1);
 }
 
-static void draw_footer(uint16_t *fb, const probe_status_t *st)
+static void draw_footer(probe_px_t *fb, const probe_status_t *st)
 {
     fill_rect(fb, 0, H - 15, W, 1, C_BORDER);
     fill_rect(fb, 0, H - 14, W, 14, C_BAR);
@@ -159,7 +180,7 @@ static void draw_footer(uint16_t *fb, const probe_status_t *st)
     draw_text(fb, 203, H - 11, "WEB", st->net.tunnel_active ? C_CYAN : C_MUTED, 1);
 }
 
-static void render_status_page(uint16_t *fb, const probe_status_t *st)
+static void render_status_page(probe_px_t *fb, const probe_status_t *st)
 {
     draw_header(fb, "TANZHEN", st, PROBE_UI_PAGE_STATUS);
 
@@ -170,7 +191,7 @@ static void render_status_page(uint16_t *fb, const probe_status_t *st)
     const char *chip = (st->target.chip_name[0] && strcmp(st->target.chip_name, "none") != 0)
                            ? st->target.chip_name
                            : "NO TARGET";
-    uint16_t chip_col = st->target.connected ? C_CYAN : (st->target.chip_name[0] ? C_TEXT : C_MUTED);
+    probe_px_t chip_col = st->target.connected ? C_CYAN : (st->target.chip_name[0] ? C_TEXT : C_MUTED);
     draw_text(fb, 12, 29, chip, chip_col, 2);
 
     if (st->target.stub_active) {
@@ -230,7 +251,7 @@ static void render_status_page(uint16_t *fb, const probe_status_t *st)
     draw_footer(fb, st);
 }
 
-static void render_flash_page(uint16_t *fb, const probe_status_t *st)
+static void render_flash_page(probe_px_t *fb, const probe_status_t *st)
 {
     draw_header(fb, "FLASH JOB", st, PROBE_UI_PAGE_FLASH);
 
@@ -266,7 +287,7 @@ static void render_flash_page(uint16_t *fb, const probe_status_t *st)
     fill_rect(fb, bx, by, bw, bh, C_BG);
     draw_rect(fb, bx, by, bw, bh, C_BORDER);
     int fill_w = (int)(((bw - 4) * pct) / 100U);
-    uint16_t bar_col = (strcmp(st->progress.phase, "error") == 0) ? C_RED :
+    probe_px_t bar_col = (strcmp(st->progress.phase, "error") == 0) ? C_RED :
                        (pct == 100 ? C_GREEN : C_CYAN);
     if (fill_w > 0) {
         fill_rect(fb, bx + 2, by + 2, fill_w, bh - 4, bar_col);
@@ -288,9 +309,9 @@ static void render_flash_page(uint16_t *fb, const probe_status_t *st)
         draw_pill(fb, 12, 97, "LOW BAT <30% LOCKED", C_RED_DK, C_RED);
     } else {
         const char *phase = st->progress.phase[0] ? st->progress.phase : "idle";
-        uint16_t pbg = strcmp(phase, "done") == 0 ? C_GREEN_DK :
+        probe_px_t pbg = strcmp(phase, "done") == 0 ? C_GREEN_DK :
                        (strcmp(phase, "error") == 0 ? C_RED_DK : C_CYAN_DK);
-        uint16_t pfg = strcmp(phase, "done") == 0 ? C_GREEN :
+        probe_px_t pfg = strcmp(phase, "done") == 0 ? C_GREEN :
                        (strcmp(phase, "error") == 0 ? C_RED : C_CYAN);
         draw_pill(fb, 12, 97, phase, pbg, pfg);
         draw_pill(fb, 90, 97, "MD5", C_GREEN_DK, C_GREEN);
@@ -300,7 +321,7 @@ static void render_flash_page(uint16_t *fb, const probe_status_t *st)
     draw_footer(fb, st);
 }
 
-static void render_serial_page(uint16_t *fb, const probe_status_t *st)
+static void render_serial_page(probe_px_t *fb, const probe_status_t *st)
 {
     draw_header(fb, "UART0 LOG", st, PROBE_UI_PAGE_SERIAL);
 
@@ -313,7 +334,7 @@ static void render_serial_page(uint16_t *fb, const probe_status_t *st)
         draw_text(fb, 10, 62, "Waiting for target UART...", C_MUTED, 1);
     } else {
         for (int i = 0; i < n; ++i) {
-            uint16_t col = C_GREEN;
+            probe_px_t col = C_GREEN;
             if (strncmp(lines[i], "EH-WIFI", 7) == 0) col = C_CYAN;
             else if (strncmp(lines[i], "[probe]", 7) == 0) col = C_AMBER;
             else if (strncmp(lines[i], "E (", 3) == 0 || strstr(lines[i], "ERR")) col = C_RED;
@@ -324,7 +345,7 @@ static void render_serial_page(uint16_t *fb, const probe_status_t *st)
     draw_footer(fb, st);
 }
 
-static void render_wiring_page(uint16_t *fb, const probe_status_t *st)
+static void render_wiring_page(probe_px_t *fb, const probe_status_t *st)
 {
     const probe_board_info_t *board = probe_hal_board();
     draw_header(fb, board->wiring_title ? board->wiring_title : "PINS", st, PROBE_UI_PAGE_WIRING);
@@ -360,7 +381,7 @@ static void render_wiring_page(uint16_t *fb, const probe_status_t *st)
     draw_footer(fb, st);
 }
 
-void probe_ui_render(uint16_t *canvas, const probe_status_t *st, probe_ui_page_t page)
+void probe_ui_render(probe_px_t *canvas, const probe_status_t *st, probe_ui_page_t page)
 {
     if (!canvas || !st) return;
     fill_rect(canvas, 0, 0, W, H, C_BG);

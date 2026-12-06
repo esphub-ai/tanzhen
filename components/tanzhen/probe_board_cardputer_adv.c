@@ -77,7 +77,7 @@ static i2c_master_dev_handle_t s_kb_dev;
 static uint8_t s_page_keys_down; /* bit0 Tab, bit1 Enter, bit2 Space */
 static bool s_page_key_tapped;   /* a page key went down since the last probe_hal_key1_pressed() */
 static esp_lcd_panel_handle_t s_panel;
-static uint16_t *s_canvas;
+static probe_px_t *s_canvas;
 static uint16_t *s_band[2];
 static unsigned s_band_next;
 static adc_oneshot_unit_handle_t s_adc;
@@ -443,12 +443,12 @@ static void kb_poll(void)
 static esp_err_t init_lcd(void)
 {
     /* The canvas is read by the UI and the band converter only, so plain internal RAM is fine. */
-    s_canvas = (uint16_t *)heap_caps_malloc(PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(uint16_t), MALLOC_CAP_8BIT);
+    s_canvas = (probe_px_t *)heap_caps_malloc(PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(probe_px_t), MALLOC_CAP_8BIT);
     const size_t band_bytes = LCD_NATIVE_W * LCD_BAND_ROWS * sizeof(uint16_t);
     s_band[0] = (uint16_t *)heap_caps_malloc(band_bytes, MALLOC_CAP_DMA);
     s_band[1] = (uint16_t *)heap_caps_malloc(band_bytes, MALLOC_CAP_DMA);
     ESP_RETURN_ON_FALSE(s_canvas && s_band[0] && s_band[1], ESP_ERR_NO_MEM, TAG, "fb alloc");
-    memset(s_canvas, 0, PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(uint16_t));
+    memset(s_canvas, 0, PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(probe_px_t));
 
     const spi_bus_config_t bus_cfg = {
         .mosi_io_num = LCD_GPIO_MOSI,
@@ -572,7 +572,7 @@ bool probe_hal_get_ext5v(void)
     return false;
 }
 
-uint16_t *probe_hal_canvas(void)
+probe_px_t *probe_hal_canvas(void)
 {
     return s_canvas;
 }
@@ -588,10 +588,10 @@ void probe_hal_present(void)
         uint16_t *band = s_band[s_band_next];
         s_band_next ^= 1U;
         for (int r = 0; r < LCD_BAND_ROWS; ++r) {
-            const uint16_t *src = s_canvas + (r0 + r);
+            const probe_px_t *src = s_canvas + (r0 + r);
             uint16_t *dst = band + r * LCD_NATIVE_W;
             for (int c = 0; c < LCD_NATIVE_W; ++c) {
-                dst[c] = src[(LCD_NATIVE_W - 1 - c) * PROBE_CANVAS_W];
+                dst[c] = PROBE_PX_TO_RGB565(src[(LCD_NATIVE_W - 1 - c) * PROBE_CANVAS_W]);
             }
         }
         esp_lcd_panel_draw_bitmap(s_panel, 0, r0, LCD_NATIVE_W, r0 + LCD_BAND_ROWS, band);

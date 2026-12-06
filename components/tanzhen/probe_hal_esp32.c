@@ -11,6 +11,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -202,12 +203,15 @@ int probe_hal_config_save(const probe_pin_config_t *cfg)
     return err == ESP_OK ? 0 : -1;
 }
 
-int probe_hal_http_stream(const char *url,
-                          const char *auth_header,
-                          probe_http_chunk_cb_t cb,
-                          void *ctx,
-                          int *out_status_code,
-                          size_t *out_bytes_read)
+static bool tunnel_pause_for_download(void);
+static void tunnel_resume_after_download(bool paused);
+
+static int http_stream_impl(const char *url,
+                            const char *auth_header,
+                            probe_http_chunk_cb_t cb,
+                            void *ctx,
+                            int *out_status_code,
+                            size_t *out_bytes_read)
 {
     esp_http_client_config_t hcfg = {
         .url = url,
@@ -339,6 +343,120 @@ void probe_hal_get_mem_stats(probe_mem_stats_t *out)
     probe_hal_unlock();
     out->heap_free = (uint32_t)esp_get_free_heap_size();
     out->heap_min_free = (uint32_t)esp_get_minimum_free_heap_size();
+    out->heap_largest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static eh_tunnel_config_t s_tunnel_cfg;
+static bool s_tunnel_enabled;         /* Tunnel is configured (enabled at boot) */
+static bool s_tunnel_resume_pending;  /* Paused for a download, not restored yet */
+static bool s_download_active;
+static uint64_t s_tunnel_retry_ms;
+/* Own lock, not probe_hal_lock(): eh_tunnel_disable() waits for the tunnel task, which may be
+ * proxying a web request whose handler needs probe_hal_lock(). */
+static SemaphoreHandle_t s_tunnel_lock;
+#define TUNNEL_RETRY_MS 30000U
+#define TUNNEL_MIN_TLS_POOL_BYTES 24576U /* SDK minimum (EH_TUNNEL_MIN_TLS_POOL_BYTES) */
+
+int probe_hal_tunnel_start(uint16_t local_port)
+{
+#if CONFIG_SPIRAM
+    s_tunnel_cfg = EH_TUNNEL_CONFIG_DEFAULT();
+    s_tunnel_cfg.max_streams = 3;
+#else
+    /* No PSRAM (Cardputer-Adv): small stream buffers and a private TLS pool in internal RAM. */
+    s_tunnel_cfg = EH_TUNNEL_CONFIG_NO_PSRAM();
+#endif
+    s_tunnel_cfg.local_port = local_port;
+    if (!s_tunnel_lock) s_tunnel_lock = xSemaphoreCreateMutex();
+    esp_err_t err = s_tunnel_lock ? eh_tunnel_enable(&s_tunnel_cfg) : ESP_ERR_NO_MEM;
+    s_tunnel_enabled = (err == ESP_OK);
+    if (!s_tunnel_enabled) {
+        ESP_LOGW(TAG, "eh_tunnel_enable failed (%s); LAN HTTP still active", esp_err_to_name(err));
+    }
+    return s_tunnel_enabled ? 0 : -1;
+}
+
+/* Without PSRAM the tunnel keeps ~47 KB of internal RAM reserved (incl. a 32 KB private TLS
+ * pool) even while idle. A download's TLS session allocates each incoming record (~16.7 KB
+ * contiguous) from the shared heap, and with MQTT up that failed mid-download
+ * ("Dynamic Impl: alloc(16749 bytes) failed"). While no tunnel session is open, release the
+ * tunnel for the download and enable it again afterwards. Returns true if it was paused. */
+static bool tunnel_pause_for_download(void)
+{
+#if CONFIG_SPIRAM
+    return false;
+#else
+    if (!s_tunnel_enabled || s_tunnel_resume_pending || eh_tunnel_active()) return false;
+    if (eh_tunnel_disable() != ESP_OK) return false;
+    ESP_LOGI(TAG, "tunnel paused for download (largest free block %u)",
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return true;
+#endif
+}
+
+int probe_hal_http_stream(const char *url,
+                          const char *auth_header,
+                          probe_http_chunk_cb_t cb,
+                          void *ctx,
+                          int *out_status_code,
+                          size_t *out_bytes_read)
+{
+    bool paused = false;
+    if (s_tunnel_lock) {
+        xSemaphoreTake(s_tunnel_lock, portMAX_DELAY);
+        s_download_active = true;
+        paused = tunnel_pause_for_download();
+        xSemaphoreGive(s_tunnel_lock);
+    }
+    const int rc = http_stream_impl(url, auth_header, cb, ctx, out_status_code, out_bytes_read);
+    if (s_tunnel_lock) {
+        xSemaphoreTake(s_tunnel_lock, portMAX_DELAY);
+        tunnel_resume_after_download(paused);
+        s_download_active = false;
+        xSemaphoreGive(s_tunnel_lock);
+    }
+    return rc;
+}
+
+/* After a download the heap is often too fragmented for the 32 KB pool (largest free block
+ * ~31 KB on Cardputer-Adv), so fall back to the SDK's 24 KB minimum pool. */
+static esp_err_t tunnel_enable_with_fallback(void)
+{
+    esp_err_t err = eh_tunnel_enable(&s_tunnel_cfg);
+#if !CONFIG_SPIRAM
+    if (err == ESP_ERR_NO_MEM && s_tunnel_cfg.tls_pool_bytes > TUNNEL_MIN_TLS_POOL_BYTES) {
+        eh_tunnel_config_t small = s_tunnel_cfg;
+        small.tls_pool_bytes = TUNNEL_MIN_TLS_POOL_BYTES;
+        err = eh_tunnel_enable(&small);
+    }
+#endif
+    return err;
+}
+
+void probe_hal_tunnel_poll(void)
+{
+    if (!s_tunnel_lock || xSemaphoreTake(s_tunnel_lock, 0) != pdTRUE) return;
+    if (s_tunnel_resume_pending && !s_download_active && probe_hal_millis() >= s_tunnel_retry_ms) {
+        if (tunnel_enable_with_fallback() == ESP_OK) {
+            s_tunnel_resume_pending = false;
+            ESP_LOGI(TAG, "tunnel restored after download");
+        } else {
+            s_tunnel_retry_ms = probe_hal_millis() + TUNNEL_RETRY_MS;
+        }
+    }
+    xSemaphoreGive(s_tunnel_lock);
+}
+
+static void tunnel_resume_after_download(bool paused)
+{
+    if (!paused) return;
+    esp_err_t err = tunnel_enable_with_fallback();
+    if (err != ESP_OK) {
+        s_tunnel_resume_pending = true;
+        s_tunnel_retry_ms = probe_hal_millis() + TUNNEL_RETRY_MS;
+        ESP_LOGW(TAG, "tunnel re-enable failed (%s); retrying every %us, LAN HTTP still active",
+                 esp_err_to_name(err), (unsigned)(TUNNEL_RETRY_MS / 1000U));
+    }
 }
 
 void *probe_hal_alloc_large(size_t size)
