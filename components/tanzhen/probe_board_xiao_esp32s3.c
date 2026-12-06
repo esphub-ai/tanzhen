@@ -116,7 +116,7 @@ bool probe_hal_get_ext5v(void)
     return false;
 }
 
-uint16_t *probe_hal_canvas(void)
+probe_px_t *probe_hal_canvas(void)
 {
     return NULL;
 }

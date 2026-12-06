@@ -16,6 +16,15 @@ extern "C" {
 #define PROBE_RGB565(r, g, b) \
     ((uint16_t)(__builtin_bswap16((((uint16_t)(r) & 0xF8U) << 8) | (((uint16_t)(g) & 0xFCU) << 3) | ((uint16_t)(b) >> 3))))
 
+/* The canvas holds 8-bit indices into probe_palette[] instead of RGB565 pixels. The UI uses a
+ * fixed 15-colour palette, so the picture is identical, and the 240x135 canvas takes 32 KB
+ * instead of 64 KB. Boards without PSRAM (Cardputer-Adv) need that RAM for the TLS handshake
+ * of a flash_url download next to MQTT and the esphub.sh tunnel. */
+typedef uint8_t probe_px_t;
+#define PROBE_PALETTE_SIZE 16
+extern const uint16_t probe_palette[PROBE_PALETTE_SIZE]; /* PROBE_RGB565 values */
+#define PROBE_PX_TO_RGB565(px) (probe_palette[(px) & (PROBE_PALETTE_SIZE - 1)])
+
 /* Default control pins are per board (probe_board_info_t.default_*_pin): they keep clear of
  * strapping pins, UART0 (GPIO43/44, which carry ROM boot output) and on-board peripherals. */
 #define PROBE_DEFAULT_BAUD     115200
@@ -137,7 +146,7 @@ void probe_hal_sha256_update(probe_sha256_ctx_t *ctx, const uint8_t *data, size_
 void probe_hal_sha256_final(probe_sha256_ctx_t *ctx, uint8_t out32[32]);
 
 /* Display & buttons (240x135 RGB565 landscape canvas; NULL canvas / no-ops on headless boards). */
-uint16_t *probe_hal_canvas(void);
+probe_px_t *probe_hal_canvas(void);
 void probe_hal_present(void);
 void probe_hal_toggle_flip(void);
 bool probe_hal_key1_pressed(void);

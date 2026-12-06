@@ -69,7 +69,7 @@ static const char *TAG = "probe_sticks3";
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_pmic_dev;
 static esp_lcd_panel_handle_t s_panel;
-static uint16_t *s_canvas;
+static probe_px_t *s_canvas;
 static uint16_t *s_fb;
 static bool s_flipped = false;
 static bool s_ext5v_on = false;
@@ -175,15 +175,15 @@ static esp_err_t init_pmic(void)
 
 static esp_err_t init_lcd(void)
 {
-    s_canvas = (uint16_t *)heap_caps_malloc(PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(uint16_t),
-                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_canvas = (probe_px_t *)heap_caps_malloc(PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(probe_px_t),
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_canvas) {
-        s_canvas = (uint16_t *)heap_caps_malloc(PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(uint16_t),
-                                                MALLOC_CAP_8BIT);
+        s_canvas = (probe_px_t *)heap_caps_malloc(PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(probe_px_t),
+                                                  MALLOC_CAP_8BIT);
     }
     s_fb = (uint16_t *)heap_caps_malloc(LCD_NATIVE_W * LCD_NATIVE_H * sizeof(uint16_t), MALLOC_CAP_DMA);
     ESP_RETURN_ON_FALSE(s_canvas && s_fb, ESP_ERR_NO_MEM, TAG, "fb alloc");
-    memset(s_canvas, 0, PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(uint16_t));
+    memset(s_canvas, 0, PROBE_CANVAS_W * PROBE_CANVAS_H * sizeof(probe_px_t));
     memset(s_fb, 0, LCD_NATIVE_W * LCD_NATIVE_H * sizeof(uint16_t));
 
     const spi_bus_config_t bus_cfg = {
@@ -330,7 +330,7 @@ bool probe_hal_get_ext5v(void)
     return s_ext5v_on;
 }
 
-uint16_t *probe_hal_canvas(void)
+probe_px_t *probe_hal_canvas(void)
 {
     return s_canvas;
 }
@@ -338,22 +338,22 @@ uint16_t *probe_hal_canvas(void)
 void probe_hal_present(void)
 {
     if (!s_panel || !s_canvas || !s_fb) return;
-    const uint16_t *src = s_canvas;
+    const probe_px_t *src = s_canvas;
     uint16_t *dst = s_fb;
     if (!s_flipped) {
         for (int y = 0; y < PROBE_CANVAS_H; ++y) {
-            const uint16_t *row = src + y * PROBE_CANVAS_W;
+            const probe_px_t *row = src + y * PROBE_CANVAS_W;
             int dst_x = PROBE_CANVAS_H - 1 - y;
             for (int x = 0; x < PROBE_CANVAS_W; ++x) {
-                dst[x * LCD_NATIVE_W + dst_x] = row[x];
+                dst[x * LCD_NATIVE_W + dst_x] = PROBE_PX_TO_RGB565(row[x]);
             }
         }
     } else {
         for (int y = 0; y < PROBE_CANVAS_H; ++y) {
-            const uint16_t *row = src + y * PROBE_CANVAS_W;
+            const probe_px_t *row = src + y * PROBE_CANVAS_W;
             int dst_x = y;
             for (int x = 0; x < PROBE_CANVAS_W; ++x) {
-                dst[(PROBE_CANVAS_W - 1 - x) * LCD_NATIVE_W + dst_x] = row[x];
+                dst[(PROBE_CANVAS_W - 1 - x) * LCD_NATIVE_W + dst_x] = PROBE_PX_TO_RGB565(row[x]);
             }
         }
     }

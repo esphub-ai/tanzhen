@@ -16,7 +16,7 @@ typedef enum {
     PROBE_UI_PAGE_COUNT  = 4,
 } probe_ui_page_t;
 
-void probe_ui_render(uint16_t *canvas, const probe_status_t *st, probe_ui_page_t page);
+void probe_ui_render(probe_px_t *canvas, const probe_status_t *st, probe_ui_page_t page);
 
 #ifdef __cplusplus
 }

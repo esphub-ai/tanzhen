@@ -1249,29 +1249,14 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
     return rc;
 }
 
-int probe_engine_flash_url(const probe_plan_file_t *file, bool erase_all,
-                           bool reset_after, bool use_stub, uint32_t baud_rate,
-                           char *err, size_t err_len)
+/* Shared by flash_url and flash_plan. Takes the file array directly so a single flash_url
+ * does not need a full probe_flash_plan_t (~7 KB) on the heap: without PSRAM that RAM is
+ * what the download's TLS handshake needs. */
+static int flash_files(const probe_plan_file_t *files, int file_count, bool erase_all,
+                       bool reset_after, bool use_stub, uint32_t baud_rate,
+                       char *err, size_t err_len)
 {
-    probe_flash_plan_t *plan = (probe_flash_plan_t *)calloc(1, sizeof(*plan)); /* ~7 KB: heap */
-    if (!plan) {
-        set_error(err, err_len, "out of memory for flash plan");
-        return -1;
-    }
-    plan->erase_all = erase_all;
-    plan->reset_after = reset_after;
-    plan->use_stub = use_stub;
-    plan->baud_rate = baud_rate;
-    plan->file_count = 1;
-    plan->files[0] = *file;
-    const int rc = probe_engine_flash_plan(plan, err, err_len);
-    free(plan);
-    return rc;
-}
-
-int probe_engine_flash_plan(const probe_flash_plan_t *plan, char *err, size_t err_len)
-{
-    if (!plan || plan->file_count <= 0 || plan->file_count > PROBE_MAX_PLAN_FILES) {
+    if (!files || file_count <= 0 || file_count > PROBE_MAX_PLAN_FILES) {
         set_error(err, err_len, "invalid flash plan file_count");
         return -1;
     }
@@ -1281,20 +1266,20 @@ int probe_engine_flash_plan(const probe_flash_plan_t *plan, char *err, size_t er
         return -1;
     }
 
-    uint32_t baud = plan->baud_rate ? plan->baud_rate : s_pins.flash_baud;
-    if (!loader_session_alive(plan->use_stub) &&
-        probe_engine_connect(plan->use_stub, true, baud, NULL, err, err_len) != 0) {
+    uint32_t baud = baud_rate ? baud_rate : s_pins.flash_baud;
+    if (!loader_session_alive(use_stub) &&
+        probe_engine_connect(use_stub, true, baud, NULL, err, err_len) != 0) {
         return -1;
     }
-    if (plan->erase_all) {
+    if (erase_all) {
         if (probe_engine_erase_flash(err, err_len) != 0) {
             return -1;
         }
     }
 
-    for (int i = 0; i < plan->file_count; ++i) {
-        if (flash_one_url_internal(&plan->files[i], (uint8_t)(i + 1),
-                                   (uint8_t)plan->file_count, err, err_len) != 0) {
+    for (int i = 0; i < file_count; ++i) {
+        if (flash_one_url_internal(&files[i], (uint8_t)(i + 1),
+                                   (uint8_t)file_count, err, err_len) != 0) {
             return -1;
         }
     }
@@ -1307,10 +1292,27 @@ int probe_engine_flash_plan(const probe_flash_plan_t *plan, char *err, size_t er
 
     probe_hal_emit_event("probe_flash_done", "{\"ok\":true}");
 
-    if (plan->reset_after) {
+    if (reset_after) {
         probe_engine_reset();
     }
     return 0;
+}
+
+int probe_engine_flash_url(const probe_plan_file_t *file, bool erase_all,
+                           bool reset_after, bool use_stub, uint32_t baud_rate,
+                           char *err, size_t err_len)
+{
+    return flash_files(file, 1, erase_all, reset_after, use_stub, baud_rate, err, err_len);
+}
+
+int probe_engine_flash_plan(const probe_flash_plan_t *plan, char *err, size_t err_len)
+{
+    if (!plan) {
+        set_error(err, err_len, "invalid flash plan file_count");
+        return -1;
+    }
+    return flash_files(plan->files, plan->file_count, plan->erase_all, plan->reset_after,
+                       plan->use_stub, plan->baud_rate, err, err_len);
 }
 
 /* ---- UART Console & EspHub Serial Protocol ----------------------------------------- */
