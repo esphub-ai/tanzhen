@@ -427,7 +427,13 @@ int probe_hal_http_stream(const char *url,
         paused = tunnel_pause_for_download();
         xSemaphoreGive(s_tunnel_lock);
     }
+    /* The SDK leaves Wi-Fi in the default modem-sleep mode (WIFI_PS_MIN_MODEM). Through a phone
+     * hotspot that held downloads at ~4 KB/s with 30 s stalls, so stay awake while streaming. */
+    wifi_ps_type_t prev_ps = WIFI_PS_NONE;
+    const bool ps_changed = esp_wifi_get_ps(&prev_ps) == ESP_OK && prev_ps != WIFI_PS_NONE &&
+                            esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK;
     const int rc = http_stream_impl(url, auth_header, start_offset, cb, ctx, out_status_code, out_bytes_read);
+    if (ps_changed) esp_wifi_set_ps(prev_ps);
     if (s_tunnel_lock) {
         xSemaphoreTake(s_tunnel_lock, portMAX_DELAY);
         tunnel_resume_after_download(paused);

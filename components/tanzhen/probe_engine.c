@@ -633,6 +633,21 @@ int probe_engine_connect(bool use_stub, bool enter_boot_first, uint32_t target_b
     } else {
         rc = esp_loader_connect(&s_loader, &args);
     }
+    bool reattached = false;
+    if (rc != ESP_LOADER_SUCCESS && use_stub && !enter_boot_first && target_baud > 115200) {
+        /* Targets without a wired RST line (StopWatch) keep running the stub from an earlier
+         * session, e.g. across a probe reboot. It answers SYNC at the baud it was left at, so
+         * re-attach to it there instead of needing a manual re-entry into download mode. */
+        probe_hal_uart_set_baud(target_baud);
+        probe_hal_uart_flush_rx();
+        rc = esp_loader_connect(&s_loader, &args);
+        if (rc == ESP_LOADER_SUCCESS) {
+            s_loader._stub_running = true; /* private field: no public API to adopt a running stub */
+            reattached = true;
+        } else {
+            probe_hal_uart_set_baud(115200);
+        }
+    }
     if (rc != ESP_LOADER_SUCCESS) {
         set_error(err, err_len, "target sync failed: %s", loader_err_str(rc));
         probe_hal_lock();
@@ -651,8 +666,8 @@ int probe_engine_connect(bool use_stub, bool enter_boot_first, uint32_t target_b
         flash_size = 0;
     }
 
-    uint32_t active_baud = 115200;
-    if (target_baud > 115200 && chip != ESP8266_CHIP) {
+    uint32_t active_baud = reattached ? target_baud : 115200;
+    if (!reattached && target_baud > 115200 && chip != ESP8266_CHIP) {
         if (esp_loader_change_transmission_rate(&s_loader, target_baud) == ESP_LOADER_SUCCESS) {
             active_baud = target_baud;
         }
@@ -681,11 +696,12 @@ int probe_engine_connect(bool use_stub, bool enter_boot_first, uint32_t target_b
     probe_hal_unlock();
 
     if (out) *out = info;
-    log_ring_printf("[probe] Connected %s MAC=%s flash=%uMB baud=%u%s\n",
+    log_ring_printf("[probe] Connected %s MAC=%s flash=%uMB baud=%u%s%s\n",
                     info.chip_name, info.mac_str,
                     (unsigned)(info.flash_size_bytes / (1024U * 1024U)),
                     (unsigned)info.baud_rate,
-                    info.stub_active ? " [stub]" : "");
+                    info.stub_active ? " [stub]" : "",
+                    reattached ? " (re-attached)" : "");
     return 0;
 }
 
