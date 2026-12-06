@@ -39,6 +39,8 @@ Install it from EspHub: **[esphub.ai/projects/847fb112-f69c-477e-be74-241b775988
 | Pin 3 | `G4` | Open-Drain | `BOOT` (`GPIO0` / `GPIO9`) | Pull low via open-drain / NPN / optocoupler |
 | Pin 5 | `G6` | Output | `POWER` key / load switch | Parallel optocoupler/relay for physical power key, or external VBUS MOSFET |
 
+**Finding the pins on the header (verified on hardware).** The EXT socket sits on the top edge, between the power switch/BtnG0 and the microSD/BtnRst. The back sticker shows it as two rows of seven. Its **bottom row** (`5VIN GND 5VOUT G8 G9 G13 G15`) is the socket row **nearer the keyboard (front)**, not the row nearer the back. In that row, `G15` is the first hole and `G13` the second from the microSD/BtnRst end, and `GND` is the second hole from the power-switch end. If sync times out with `rx_bytes` still 0, check this row first.
+
 EXT pins 8/10 (`G8`/`G9`) are the internal I2C bus (keyboard, codec, IMU) and pins 7/9/11 (`G40`/`G14`/`G39`) are shared with the microSD slot, so they are not offered. EXT pin 6 (`5VOUT`) is not switchable from the ESP32-S3: power the target from its own supply and use the `PWR` pin with an external load switch for `power_cycle`.
 
 ## Default Wiring (XIAO ESP32-S3 D-Pins)
