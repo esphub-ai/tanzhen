@@ -77,7 +77,7 @@ All pins and baud rates can be reconfigured at runtime via `{"op":"pins",...}` (
 
 | `op` | Example | Description |
 | --- | --- | --- |
-| `status` | `{"op":"status"}` | Probe, target chip/MAC, GPIO, progress, network |
+| `status` | `{"op":"status"}` | Probe, target chip/MAC, GPIO, progress, network, memory (`mem.heap_free`, `mem.heap_min`, lowest free stack of the MQTT worker and web server) |
 | `pins` | `{"op":"pins","tx":5,"rx":4,"rst":6,"boot":7,"pwr":8}` | Read or update control pin mapping & baud rates |
 | `enter_boot` | `{"op":"enter_boot"}` | Assert BOOT -> pulse RST -> release BOOT (ROM download mode) |
 | `reset` | `{"op":"reset"}` | Hard reset target into normal console mode @ 115200 |

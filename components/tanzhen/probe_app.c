@@ -136,7 +136,9 @@ void tanzhen_main(void)
         }
     }
 
-    xTaskCreatePinnedToCore(probe_mqtt_task, "probe_mqtt", 10240, NULL, 5, NULL, 1);
+    /* 12 KB: flash_url/flash_plan run the HTTPS client (TLS handshake) on this task. Large
+     * buffers are heap-allocated; `status` reports mem.stack_min_mqtt to check the headroom. */
+    xTaskCreatePinnedToCore(probe_mqtt_task, "probe_mqtt", 12288, NULL, 5, NULL, 1);
 
     const probe_board_info_t *board = probe_hal_board();
     ESP_LOGI(TAG, "Tanzhen running on %s", board->name);

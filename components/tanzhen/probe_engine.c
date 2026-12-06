@@ -867,9 +867,15 @@ static int flash_from_reader(uint32_t offset, size_t len, probe_read_cb_t read_c
     snprintf(s_progress.phase, sizeof(s_progress.phase), "write");
     probe_hal_unlock();
 
-    esp_loader_error_t rc = esp_loader_flash_start(&s_loader, &fcfg);
+    uint8_t *blk = (uint8_t *)malloc(FLASH_BLOCK_SIZE); /* heap: 4 KB is too much for task stacks */
+    esp_loader_error_t rc = blk ? esp_loader_flash_start(&s_loader, &fcfg) : ESP_LOADER_ERROR_FAIL;
     if (rc != ESP_LOADER_SUCCESS) {
-        set_error(err, err_len, "flash_start @ 0x%x failed: %s", (unsigned)offset, loader_err_str(rc));
+        if (blk) {
+            set_error(err, err_len, "flash_start @ 0x%x failed: %s", (unsigned)offset, loader_err_str(rc));
+        } else {
+            set_error(err, err_len, "out of memory for flash block");
+        }
+        free(blk);
         probe_hal_lock();
         s_progress.active = false;
         s_state = PROBE_STATE_ERROR;
@@ -877,7 +883,6 @@ static int flash_from_reader(uint32_t offset, size_t len, probe_read_cb_t read_c
         return -1;
     }
 
-    uint8_t blk[FLASH_BLOCK_SIZE];
     size_t sent = 0;
     while (sent < len) {
         size_t chunk = len - sent;
@@ -886,6 +891,7 @@ static int flash_from_reader(uint32_t offset, size_t len, probe_read_cb_t read_c
             int r = read_cb(blk + got, chunk - got, read_ctx);
             if (r <= 0) {
                 set_error(err, err_len, "image read failed @ 0x%x", (unsigned)(offset + sent + got));
+                free(blk);
                 probe_hal_lock();
                 s_progress.active = false;
                 s_state = PROBE_STATE_ERROR;
@@ -904,6 +910,7 @@ static int flash_from_reader(uint32_t offset, size_t len, probe_read_cb_t read_c
         if (rc != ESP_LOADER_SUCCESS) {
             set_error(err, err_len, "flash_write @ 0x%x failed: %s",
                       (unsigned)(offset + sent), loader_err_str(rc));
+            free(blk);
             probe_hal_lock();
             s_progress.active = false;
             s_state = PROBE_STATE_ERROR;
@@ -917,6 +924,7 @@ static int flash_from_reader(uint32_t offset, size_t len, probe_read_cb_t read_c
         s_progress.speed_kbps = (dt > 0) ? (uint32_t)((sent * 1000ULL) / (dt * 1024ULL)) : 0;
         probe_hal_unlock();
     }
+    free(blk);
 
     probe_hal_lock();
     snprintf(s_progress.phase, sizeof(s_progress.phase), "verify");
@@ -1108,8 +1116,8 @@ static int stream_flash_chunk_cb(const uint8_t *data, size_t len, int total_len,
     return 0;
 }
 
-static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, uint8_t total_files,
-                                  char *err, size_t err_len)
+static int flash_one_url_ctx(const probe_plan_file_t *file, uint8_t idx, uint8_t total_files,
+                             stream_flash_ctx_t *ctx, char *err, size_t err_len)
 {
     if (!file || !file->url[0]) {
         set_error(err, err_len, "missing file url");
@@ -1120,14 +1128,12 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
         return -1;
     }
 
-    stream_flash_ctx_t ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.offset = file->offset;
-    ctx.t0_ms = probe_hal_millis();
-    ctx.last_evt_ms = ctx.t0_ms;
-    ctx.compute_sha = (file->expected_sha256[0] != '\0');
-    if (ctx.compute_sha) {
-        probe_hal_sha256_init(&ctx.sha);
+    ctx->offset = file->offset;
+    ctx->t0_ms = probe_hal_millis();
+    ctx->last_evt_ms = ctx->t0_ms;
+    ctx->compute_sha = (file->expected_sha256[0] != '\0');
+    if (ctx->compute_sha) {
+        probe_hal_sha256_init(&ctx->sha);
     }
 
     probe_hal_lock();
@@ -1147,11 +1153,11 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
     size_t bytes_read = 0;
     int hrc = probe_hal_http_stream(file->url,
                                     file->auth_header[0] ? file->auth_header : NULL,
-                                    stream_flash_chunk_cb, &ctx,
+                                    stream_flash_chunk_cb, ctx,
                                     &http_status, &bytes_read);
-    if (hrc != 0 || !ctx.started) {
+    if (hrc != 0 || !ctx->started) {
         set_error(err, err_len, "%s",
-                  ctx.err[0] ? ctx.err : (http_status ? "HTTP download error" : "HTTP stream failed"));
+                  ctx->err[0] ? ctx->err : (http_status ? "HTTP download error" : "HTTP stream failed"));
         probe_hal_lock();
         s_progress.active = false;
         snprintf(s_progress.phase, sizeof(s_progress.phase), "error");
@@ -1160,12 +1166,12 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
         return -1;
     }
 
-    if (ctx.acc_len > 0) {
-        size_t write_sz = (ctx.acc_len + 3U) & ~3U;
-        if (write_sz > ctx.acc_len) {
-            memset(ctx.acc + ctx.acc_len, 0xFF, write_sz - ctx.acc_len);
+    if (ctx->acc_len > 0) {
+        size_t write_sz = (ctx->acc_len + 3U) & ~3U;
+        if (write_sz > ctx->acc_len) {
+            memset(ctx->acc + ctx->acc_len, 0xFF, write_sz - ctx->acc_len);
         }
-        esp_loader_error_t rc = esp_loader_flash_write(&s_loader, &ctx.fcfg, ctx.acc, (uint32_t)write_sz);
+        esp_loader_error_t rc = esp_loader_flash_write(&s_loader, &ctx->fcfg, ctx->acc, (uint32_t)write_sz);
         if (rc != ESP_LOADER_SUCCESS) {
             set_error(err, err_len, "final flash_write failed: %s", loader_err_str(rc));
             probe_hal_lock();
@@ -1174,16 +1180,16 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
             probe_hal_unlock();
             return -1;
         }
-        ctx.total_written += ctx.acc_len;
+        ctx->total_written += ctx->acc_len;
         probe_hal_lock();
-        s_progress.bytes_done = (uint32_t)ctx.total_written;
+        s_progress.bytes_done = (uint32_t)ctx->total_written;
         probe_hal_unlock();
     }
 
-    if (ctx.compute_sha) {
+    if (ctx->compute_sha) {
         uint8_t digest[32];
         char got_hex[65];
-        probe_hal_sha256_final(&ctx.sha, digest);
+        probe_hal_sha256_final(&ctx->sha, digest);
         sha256_to_hex(digest, got_hex);
         if (!hex_equals_ci(got_hex, file->expected_sha256)) {
             set_error(err, err_len, "sha256 mismatch on %s (got %.12s)",
@@ -1200,7 +1206,7 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
     snprintf(s_progress.phase, sizeof(s_progress.phase), "verify");
     probe_hal_unlock();
 
-    esp_loader_error_t rc = esp_loader_flash_finish(&s_loader, &ctx.fcfg);
+    esp_loader_error_t rc = esp_loader_flash_finish(&s_loader, &ctx->fcfg);
     if (rc != ESP_LOADER_SUCCESS) {
         set_error(err, err_len, "flash_finish/MD5 failed: %s", loader_err_str(rc));
         probe_hal_lock();
@@ -1216,19 +1222,39 @@ static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, ui
     return 0;
 }
 
+/* The stream context carries a 4 KB flash block: allocate it so the caller (MQTT worker or httpd
+ * task, which also runs the HTTPS client) keeps its stack for TLS. */
+static int flash_one_url_internal(const probe_plan_file_t *file, uint8_t idx, uint8_t total_files,
+                                  char *err, size_t err_len)
+{
+    stream_flash_ctx_t *ctx = (stream_flash_ctx_t *)calloc(1, sizeof(*ctx));
+    if (!ctx) {
+        set_error(err, err_len, "out of memory for stream buffer");
+        return -1;
+    }
+    const int rc = flash_one_url_ctx(file, idx, total_files, ctx, err, err_len);
+    free(ctx);
+    return rc;
+}
+
 int probe_engine_flash_url(const probe_plan_file_t *file, bool erase_all,
                            bool reset_after, bool use_stub, uint32_t baud_rate,
                            char *err, size_t err_len)
 {
-    probe_flash_plan_t plan;
-    memset(&plan, 0, sizeof(plan));
-    plan.erase_all = erase_all;
-    plan.reset_after = reset_after;
-    plan.use_stub = use_stub;
-    plan.baud_rate = baud_rate;
-    plan.file_count = 1;
-    plan.files[0] = *file;
-    return probe_engine_flash_plan(&plan, err, err_len);
+    probe_flash_plan_t *plan = (probe_flash_plan_t *)calloc(1, sizeof(*plan)); /* ~7 KB: heap */
+    if (!plan) {
+        set_error(err, err_len, "out of memory for flash plan");
+        return -1;
+    }
+    plan->erase_all = erase_all;
+    plan->reset_after = reset_after;
+    plan->use_stub = use_stub;
+    plan->baud_rate = baud_rate;
+    plan->file_count = 1;
+    plan->files[0] = *file;
+    const int rc = probe_engine_flash_plan(plan, err, err_len);
+    free(plan);
+    return rc;
 }
 
 int probe_engine_flash_plan(const probe_flash_plan_t *plan, char *err, size_t err_len)
@@ -1343,11 +1369,18 @@ int probe_engine_serial_cmd(const char *line, const char *expect_prefix,
     uint64_t deadline = probe_hal_millis() + (uint64_t)timeout_ms;
     size_t prefix_len = expect_prefix ? strlen(expect_prefix) : 0;
 
-    char cur_line[640];
+    /* Heap, not stack: this runs on the MQTT worker and httpd tasks (see probe_hal_note_task_stack). */
+    const size_t cur_cap = 640;
+    char *cur_line = (char *)malloc(cur_cap);
+    if (!cur_line) {
+        set_error(NULL, 0, "serial_cmd: out of memory");
+        return -1;
+    }
     size_t cur_len = 0;
     size_t all_len = 0;
+    int rc = -2; /* -2: still waiting */
 
-    while (probe_hal_millis() < deadline) {
+    while (rc == -2 && probe_hal_millis() < deadline) {
         uint8_t rx[128];
         int n = probe_hal_uart_read(rx, sizeof(rx), 25);
         if (n <= 0) continue;
@@ -1365,7 +1398,8 @@ int probe_engine_serial_cmd(const char *line, const char *expect_prefix,
                 if (prefix_len > 0) {
                     if (strncmp(cur_line, expect_prefix, prefix_len) == 0) {
                         snprintf(out_reply, out_reply_len, "%s", cur_line);
-                        return 0;
+                        rc = 0;
+                        break;
                     }
                 } else if (cur_len > 0) {
                     if (all_len + cur_len + 2 < out_reply_len) {
@@ -1379,12 +1413,14 @@ int probe_engine_serial_cmd(const char *line, const char *expect_prefix,
                     if (settle < deadline) deadline = settle;
                 }
                 cur_len = 0;
-            } else if (cur_len < sizeof(cur_line) - 1) {
+            } else if (cur_len < cur_cap - 1) {
                 cur_line[cur_len++] = c;
             }
         }
     }
+    free(cur_line);
 
+    if (rc == 0) return 0;
     if (prefix_len > 0) {
         set_error(NULL, 0, "serial_cmd timed out waiting for '%s'", expect_prefix);
         return -1;
@@ -1396,16 +1432,19 @@ int probe_engine_eh_wifi(const char *json_payload, uint32_t timeout_ms,
                          char *out_json, size_t out_json_len)
 {
     if (!json_payload || !out_json || out_json_len == 0) return -1;
-    char cmd[640];
-    snprintf(cmd, sizeof(cmd), "EH-WIFI %s", json_payload);
-    char reply[640];
+    const size_t cap = 640;
+    char *cmd = (char *)malloc(cap * 2); /* cmd + reply, heap to keep the caller's stack small */
+    if (!cmd) return -1;
+    char *reply = cmd + cap;
+    snprintf(cmd, cap, "EH-WIFI %s", json_payload);
     if (timeout_ms == 0) timeout_ms = 6000;
-    if (probe_engine_serial_cmd(cmd, "EH-WIFI ", timeout_ms, reply, sizeof(reply)) != 0) {
-        return -1;
+    int rc = probe_engine_serial_cmd(cmd, "EH-WIFI ", timeout_ms, reply, cap);
+    if (rc == 0) {
+        snprintf(out_json, out_json_len, "%s", reply + 8); /* strip "EH-WIFI " */
+        set_last_op("eh_wifi");
     }
-    snprintf(out_json, out_json_len, "%s", reply + 8); /* strip "EH-WIFI " */
-    set_last_op("eh_wifi");
-    return 0;
+    free(cmd);
+    return rc == 0 ? 0 : -1;
 }
 
 size_t probe_engine_logs_read(uint64_t after_cursor, char *out, size_t max_len,

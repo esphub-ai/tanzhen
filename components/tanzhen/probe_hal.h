@@ -164,6 +164,18 @@ void probe_hal_emit_event(const char *name, const char *json);
 void probe_hal_lock(void);
 void probe_hal_unlock(void);
 
+/* Memory diagnostics reported by `status`. Stack minimums are the lowest free stack (bytes) seen
+ * after API requests on the MQTT worker and on other callers (httpd); -1 until measured. */
+typedef struct {
+    int stack_min_mqtt;
+    int stack_min_web;
+    uint32_t heap_free;
+    uint32_t heap_min_free;
+} probe_mem_stats_t;
+/* Call after handling an API request: records the calling task's stack high-water mark. */
+void probe_hal_note_task_stack(void);
+void probe_hal_get_mem_stats(probe_mem_stats_t *out);
+
 /* Large buffer allocator: PSRAM only, NULL on boards without PSRAM (callers fall back to a
  * smaller internal-RAM buffer or a streaming path). */
 void *probe_hal_alloc_large(size_t size);
