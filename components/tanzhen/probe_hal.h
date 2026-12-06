@@ -128,9 +128,12 @@ bool probe_hal_get_ext5v(void);
 int probe_hal_config_load(probe_pin_config_t *cfg);
 int probe_hal_config_save(const probe_pin_config_t *cfg);
 
-/* HTTP(S) streaming download for flash_url / flash_plan. */
+/* HTTP(S) streaming download for flash_url / flash_plan. Delivers the body from byte
+ * start_offset on: it asks for a Range and, if the server ignores it (200), discards the
+ * first start_offset bytes itself. total_len passed to cb is always the full body length. */
 int probe_hal_http_stream(const char *url,
                           const char *auth_header,
+                          size_t start_offset,
                           probe_http_chunk_cb_t cb,
                           void *ctx,
                           int *out_status_code,

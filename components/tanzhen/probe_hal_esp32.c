@@ -208,6 +208,7 @@ static void tunnel_resume_after_download(bool paused);
 
 static int http_stream_impl(const char *url,
                             const char *auth_header,
+                            size_t start_offset,
                             probe_http_chunk_cb_t cb,
                             void *ctx,
                             int *out_status_code,
@@ -215,7 +216,7 @@ static int http_stream_impl(const char *url,
 {
     esp_http_client_config_t hcfg = {
         .url = url,
-        .timeout_ms = 20000,
+        .timeout_ms = 30000,
         .buffer_size = 4096,
         .buffer_size_tx = 1024,
         .crt_bundle_attach = esp_crt_bundle_attach,
@@ -227,6 +228,11 @@ static int http_stream_impl(const char *url,
     if (auth_header && auth_header[0]) {
         esp_http_client_set_header(client, "Authorization", auth_header);
     }
+    if (start_offset > 0) {
+        char range[32];
+        snprintf(range, sizeof(range), "bytes=%u-", (unsigned)start_offset);
+        esp_http_client_set_header(client, "Range", range);
+    }
 
     int rc = -1;
     size_t total_read = 0;
@@ -234,6 +240,10 @@ static int http_stream_impl(const char *url,
         int content_len = (int)esp_http_client_fetch_headers(client);
         int status = esp_http_client_get_status_code(client);
         if (out_status_code) *out_status_code = status;
+        /* 206: the body starts at start_offset. 200: the server ignored the Range, skip ahead. */
+        size_t skip = (status == 206) ? 0 : start_offset;
+        int full_len = content_len;
+        if (status == 206 && content_len >= 0) full_len = content_len + (int)start_offset;
         if (status >= 200 && status < 300) {
             uint8_t *buf = (uint8_t *)malloc(4096);
             if (buf) {
@@ -246,7 +256,15 @@ static int http_stream_impl(const char *url,
                     }
                     if (n == 0) break;
                     total_read += (size_t)n;
-                    if (cb && cb(buf, (size_t)n, content_len, ctx) != 0) {
+                    const uint8_t *p = buf;
+                    size_t len = (size_t)n;
+                    if (skip > 0) {
+                        size_t s = skip < len ? skip : len;
+                        p += s;
+                        len -= s;
+                        skip -= s;
+                    }
+                    if (len > 0 && cb && cb(p, len, full_len, ctx) != 0) {
                         rc = -1;
                         break;
                     }
@@ -396,6 +414,7 @@ static bool tunnel_pause_for_download(void)
 
 int probe_hal_http_stream(const char *url,
                           const char *auth_header,
+                          size_t start_offset,
                           probe_http_chunk_cb_t cb,
                           void *ctx,
                           int *out_status_code,
@@ -408,7 +427,7 @@ int probe_hal_http_stream(const char *url,
         paused = tunnel_pause_for_download();
         xSemaphoreGive(s_tunnel_lock);
     }
-    const int rc = http_stream_impl(url, auth_header, cb, ctx, out_status_code, out_bytes_read);
+    const int rc = http_stream_impl(url, auth_header, start_offset, cb, ctx, out_status_code, out_bytes_read);
     if (s_tunnel_lock) {
         xSemaphoreTake(s_tunnel_lock, portMAX_DELAY);
         tunnel_resume_after_download(paused);

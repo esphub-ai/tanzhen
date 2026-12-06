@@ -1042,6 +1042,7 @@ int probe_engine_flash_reader(uint32_t offset, size_t len, probe_read_cb_t read_
 }
 
 /* ---- Streaming HTTP -> Flash ------------------------------------------------------- */
+#define PROBE_HTTP_ATTEMPTS 4
 typedef struct {
     uint32_t offset;
     esp_loader_flash_cfg_t fcfg;
@@ -1049,6 +1050,7 @@ typedef struct {
     uint8_t acc[FLASH_BLOCK_SIZE];
     size_t acc_len;
     size_t total_written;
+    size_t consumed; /* Body bytes hashed and queued for flashing (survives retries) */
     size_t declared_total;
     uint64_t t0_ms;
     uint64_t last_evt_ms;
@@ -1090,6 +1092,7 @@ static int stream_flash_chunk_cb(const uint8_t *data, size_t len, int total_len,
     if (ctx->compute_sha && len > 0) {
         probe_hal_sha256_update(&ctx->sha, data, len);
     }
+    ctx->consumed += len;
 
     size_t off = 0;
     while (off < len) {
@@ -1161,12 +1164,30 @@ static int flash_one_url_ctx(const probe_plan_file_t *file, uint8_t idx, uint8_t
     snprintf(s_progress.phase, sizeof(s_progress.phase), "download");
     probe_hal_unlock();
 
+    /* Slow or flaky links (a phone hotspot) stall long enough to time out the read. Keep the
+     * flash session, SHA state and pending block, and continue from the bytes already consumed:
+     * probe_hal_http_stream() resumes with a Range or skips ahead when the server ignores it. */
     int http_status = 0;
     size_t bytes_read = 0;
-    int hrc = probe_hal_http_stream(file->url,
+    int hrc = -1;
+    for (int attempt = 1; attempt <= PROBE_HTTP_ATTEMPTS; ++attempt) {
+        if (attempt > 1) {
+            log_ring_printf("[probe] Download interrupted at %u/%u B, resuming (attempt %d/%d)\n",
+                            (unsigned)ctx->consumed, (unsigned)ctx->declared_total,
+                            attempt, PROBE_HTTP_ATTEMPTS);
+            probe_hal_delay_ms(2000);
+        }
+        hrc = probe_hal_http_stream(file->url,
                                     file->auth_header[0] ? file->auth_header : NULL,
+                                    ctx->consumed,
                                     stream_flash_chunk_cb, ctx,
                                     &http_status, &bytes_read);
+        if (hrc == 0 && ctx->started && ctx->consumed >= ctx->declared_total) break;
+        if (hrc == 0 && ctx->started) hrc = -1; /* clean EOF before the declared length */
+        /* Flash errors from the callback and HTTP error statuses are final; connection
+         * failures (status 0) and interrupted 2xx bodies are retried. */
+        if (ctx->err[0] || http_status >= 300) break;
+    }
     if (hrc != 0 || !ctx->started) {
         set_error(err, err_len, "%s",
                   ctx->err[0] ? ctx->err : (http_status ? "HTTP download error" : "HTTP stream failed"));
@@ -1230,7 +1251,7 @@ static int flash_one_url_ctx(const probe_plan_file_t *file, uint8_t idx, uint8_t
 
     log_ring_printf("[probe] Streamed %s (%u B @ 0x%x) verified OK\n",
                     file->label[0] ? file->label : "file",
-                    (unsigned)bytes_read, (unsigned)file->offset);
+                    (unsigned)ctx->consumed, (unsigned)file->offset);
     return 0;
 }
 
