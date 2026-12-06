@@ -188,6 +188,8 @@ void probe_hal_get_mem_stats(probe_mem_stats_t *out);
 
 /* esphub.sh tunnel for the web console, enabled once at boot. Returns 0 when enabled. */
 int probe_hal_tunnel_start(uint16_t local_port);
+/* Call periodically: re-enables a tunnel that a download paused but could not restore yet. */
+void probe_hal_tunnel_poll(void);
 
 /* Large buffer allocator: PSRAM only, NULL on boards without PSRAM (callers fall back to a
  * smaller internal-RAM buffer or a streaming path). */

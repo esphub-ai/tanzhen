@@ -158,6 +158,7 @@ void tanzhen_main(void)
         uint64_t now = probe_hal_millis();
         if (now - last_draw >= 250) {
             last_draw = now;
+            probe_hal_tunnel_poll();
             probe_status_t st;
             probe_engine_get_status(&st);
             online = st.net.wifi_connected && st.net.hub_connected;

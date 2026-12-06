@@ -347,7 +347,15 @@ void probe_hal_get_mem_stats(probe_mem_stats_t *out)
 }
 
 static eh_tunnel_config_t s_tunnel_cfg;
-static bool s_tunnel_enabled;
+static bool s_tunnel_enabled;         /* Tunnel is configured (enabled at boot) */
+static bool s_tunnel_resume_pending;  /* Paused for a download, not restored yet */
+static bool s_download_active;
+static uint64_t s_tunnel_retry_ms;
+/* Own lock, not probe_hal_lock(): eh_tunnel_disable() waits for the tunnel task, which may be
+ * proxying a web request whose handler needs probe_hal_lock(). */
+static SemaphoreHandle_t s_tunnel_lock;
+#define TUNNEL_RETRY_MS 30000U
+#define TUNNEL_MIN_TLS_POOL_BYTES 24576U /* SDK minimum (EH_TUNNEL_MIN_TLS_POOL_BYTES) */
 
 int probe_hal_tunnel_start(uint16_t local_port)
 {
@@ -359,7 +367,8 @@ int probe_hal_tunnel_start(uint16_t local_port)
     s_tunnel_cfg = EH_TUNNEL_CONFIG_NO_PSRAM();
 #endif
     s_tunnel_cfg.local_port = local_port;
-    esp_err_t err = eh_tunnel_enable(&s_tunnel_cfg);
+    if (!s_tunnel_lock) s_tunnel_lock = xSemaphoreCreateMutex();
+    esp_err_t err = s_tunnel_lock ? eh_tunnel_enable(&s_tunnel_cfg) : ESP_ERR_NO_MEM;
     s_tunnel_enabled = (err == ESP_OK);
     if (!s_tunnel_enabled) {
         ESP_LOGW(TAG, "eh_tunnel_enable failed (%s); LAN HTTP still active", esp_err_to_name(err));
@@ -377,7 +386,7 @@ static bool tunnel_pause_for_download(void)
 #if CONFIG_SPIRAM
     return false;
 #else
-    if (!s_tunnel_enabled || eh_tunnel_active()) return false;
+    if (!s_tunnel_enabled || s_tunnel_resume_pending || eh_tunnel_active()) return false;
     if (eh_tunnel_disable() != ESP_OK) return false;
     ESP_LOGI(TAG, "tunnel paused for download (largest free block %u)",
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -392,19 +401,61 @@ int probe_hal_http_stream(const char *url,
                           int *out_status_code,
                           size_t *out_bytes_read)
 {
-    const bool paused = tunnel_pause_for_download();
+    bool paused = false;
+    if (s_tunnel_lock) {
+        xSemaphoreTake(s_tunnel_lock, portMAX_DELAY);
+        s_download_active = true;
+        paused = tunnel_pause_for_download();
+        xSemaphoreGive(s_tunnel_lock);
+    }
     const int rc = http_stream_impl(url, auth_header, cb, ctx, out_status_code, out_bytes_read);
-    tunnel_resume_after_download(paused);
+    if (s_tunnel_lock) {
+        xSemaphoreTake(s_tunnel_lock, portMAX_DELAY);
+        tunnel_resume_after_download(paused);
+        s_download_active = false;
+        xSemaphoreGive(s_tunnel_lock);
+    }
     return rc;
+}
+
+/* After a download the heap is often too fragmented for the 32 KB pool (largest free block
+ * ~31 KB on Cardputer-Adv), so fall back to the SDK's 24 KB minimum pool. */
+static esp_err_t tunnel_enable_with_fallback(void)
+{
+    esp_err_t err = eh_tunnel_enable(&s_tunnel_cfg);
+#if !CONFIG_SPIRAM
+    if (err == ESP_ERR_NO_MEM && s_tunnel_cfg.tls_pool_bytes > TUNNEL_MIN_TLS_POOL_BYTES) {
+        eh_tunnel_config_t small = s_tunnel_cfg;
+        small.tls_pool_bytes = TUNNEL_MIN_TLS_POOL_BYTES;
+        err = eh_tunnel_enable(&small);
+    }
+#endif
+    return err;
+}
+
+void probe_hal_tunnel_poll(void)
+{
+    if (!s_tunnel_lock || xSemaphoreTake(s_tunnel_lock, 0) != pdTRUE) return;
+    if (s_tunnel_resume_pending && !s_download_active && probe_hal_millis() >= s_tunnel_retry_ms) {
+        if (tunnel_enable_with_fallback() == ESP_OK) {
+            s_tunnel_resume_pending = false;
+            ESP_LOGI(TAG, "tunnel restored after download");
+        } else {
+            s_tunnel_retry_ms = probe_hal_millis() + TUNNEL_RETRY_MS;
+        }
+    }
+    xSemaphoreGive(s_tunnel_lock);
 }
 
 static void tunnel_resume_after_download(bool paused)
 {
     if (!paused) return;
-    esp_err_t err = eh_tunnel_enable(&s_tunnel_cfg);
+    esp_err_t err = tunnel_enable_with_fallback();
     if (err != ESP_OK) {
-        s_tunnel_enabled = false;
-        ESP_LOGW(TAG, "tunnel re-enable failed (%s); LAN HTTP still active", esp_err_to_name(err));
+        s_tunnel_resume_pending = true;
+        s_tunnel_retry_ms = probe_hal_millis() + TUNNEL_RETRY_MS;
+        ESP_LOGW(TAG, "tunnel re-enable failed (%s); retrying every %us, LAN HTTP still active",
+                 esp_err_to_name(err), (unsigned)(TUNNEL_RETRY_MS / 1000U));
     }
 }
 
