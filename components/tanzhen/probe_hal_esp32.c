@@ -12,6 +12,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -313,6 +314,31 @@ void probe_hal_lock(void)
 void probe_hal_unlock(void)
 {
     if (s_lock) xSemaphoreGiveRecursive(s_lock);
+}
+
+static int s_stack_min_mqtt = -1;
+static int s_stack_min_web = -1;
+
+void probe_hal_note_task_stack(void)
+{
+    /* ESP-IDF FreeRTOS reports the high-water mark in bytes (StackType_t is uint8_t). */
+    const int free_now = (int)uxTaskGetStackHighWaterMark(NULL);
+    const char *name = pcTaskGetName(NULL);
+    int *slot = (name && strcmp(name, "probe_mqtt") == 0) ? &s_stack_min_mqtt : &s_stack_min_web;
+    probe_hal_lock();
+    if (*slot < 0 || free_now < *slot) *slot = free_now;
+    probe_hal_unlock();
+}
+
+void probe_hal_get_mem_stats(probe_mem_stats_t *out)
+{
+    if (!out) return;
+    probe_hal_lock();
+    out->stack_min_mqtt = s_stack_min_mqtt;
+    out->stack_min_web = s_stack_min_web;
+    probe_hal_unlock();
+    out->heap_free = (uint32_t)esp_get_free_heap_size();
+    out->heap_min_free = (uint32_t)esp_get_minimum_free_heap_size();
 }
 
 void *probe_hal_alloc_large(size_t size)

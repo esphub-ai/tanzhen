@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "probe_api.h"
 #include "probe_engine.h"
+#include "probe_hal.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -186,6 +187,13 @@ static cJSON *build_status_object(bool compact)
         cJSON_AddStringToObject(net, "ip", st.net.ip_addr);
         cJSON_AddStringToObject(net, "ssid", st.net.ssid);
     }
+    probe_mem_stats_t mem;
+    probe_hal_get_mem_stats(&mem);
+    cJSON *m = cJSON_AddObjectToObject(root, "mem");
+    cJSON_AddNumberToObject(m, "heap_free", mem.heap_free);
+    cJSON_AddNumberToObject(m, "heap_min", mem.heap_min_free);
+    cJSON_AddNumberToObject(m, "stack_min_mqtt", mem.stack_min_mqtt);
+    cJSON_AddNumberToObject(m, "stack_min_web", mem.stack_min_web);
     return root;
 }
 
@@ -217,7 +225,16 @@ static char *error_json(const char *op, const char *msg)
     return finish_json(res, false);
 }
 
+static char *api_dispatch_impl(const char *json_in, bool compact_mqtt);
+
 char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
+{
+    char *res = api_dispatch_impl(json_in, compact_mqtt);
+    probe_hal_note_task_stack();
+    return res;
+}
+
+static char *api_dispatch_impl(const char *json_in, bool compact_mqtt)
 {
     if (!json_in || !json_in[0]) {
         return error_json(NULL, "empty request");
@@ -466,20 +483,25 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         cJSON_AddNumberToObject(res, "offset", (double)offset);
         cJSON_AddNumberToObject(res, "bytes", (double)len);
     } else if (strcmp(op, "flash_url") == 0) {
-        probe_plan_file_t f;
-        memset(&f, 0, sizeof(f));
+        /* Plan entries are ~0.9 KB each: keep them off the MQTT/httpd task stacks. */
+        probe_plan_file_t *f = (probe_plan_file_t *)calloc(1, sizeof(*f));
+        if (!f) {
+            cJSON_Delete(req);
+            return error_json(op, "out of memory");
+        }
         const char *url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(req, "url"));
-        if (!json_get_u32(req, "offset", &f.offset) || !url || !url[0]) {
+        if (!json_get_u32(req, "offset", &f->offset) || !url || !url[0]) {
+            free(f);
             cJSON_Delete(req);
             return error_json(op, "offset and url required");
         }
-        snprintf(f.url, sizeof(f.url), "%s", url);
+        snprintf(f->url, sizeof(f->url), "%s", url);
         const char *auth = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(req, "auth"));
-        if (auth) snprintf(f.auth_header, sizeof(f.auth_header), "%s", auth);
+        if (auth) snprintf(f->auth_header, sizeof(f->auth_header), "%s", auth);
         const char *sha = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(req, "sha256"));
-        if (sha) snprintf(f.expected_sha256, sizeof(f.expected_sha256), "%s", sha);
+        if (sha) snprintf(f->expected_sha256, sizeof(f->expected_sha256), "%s", sha);
         const char *label = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(req, "label"));
-        snprintf(f.label, sizeof(f.label), "%s", label ? label : "image.bin");
+        snprintf(f->label, sizeof(f->label), "%s", label ? label : "image.bin");
 
         bool erase_all = json_get_bool(req, "erase_all", false);
         bool reset_after = json_get_bool(req, "reset_after", true);
@@ -487,37 +509,46 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         uint32_t baud = 0;
         json_get_u32(req, "baud", &baud);
 
-        if (probe_engine_flash_url(&f, erase_all, reset_after, use_stub, baud, err, sizeof(err)) != 0) {
+        const uint32_t f_offset = f->offset;
+        const int frc = probe_engine_flash_url(f, erase_all, reset_after, use_stub, baud, err, sizeof(err));
+        free(f);
+        if (frc != 0) {
             cJSON_Delete(req);
             return error_json(op, err);
         }
         res = cJSON_CreateObject();
         cJSON_AddBoolToObject(res, "ok", true);
         cJSON_AddStringToObject(res, "op", op);
-        cJSON_AddNumberToObject(res, "offset", (double)f.offset);
+        cJSON_AddNumberToObject(res, "offset", (double)f_offset);
     } else if (strcmp(op, "flash_plan") == 0) {
         const cJSON *files = cJSON_GetObjectItemCaseSensitive(req, "files");
         if (!cJSON_IsArray(files)) {
             cJSON_Delete(req);
             return error_json(op, "files array required");
         }
-        probe_flash_plan_t plan;
-        memset(&plan, 0, sizeof(plan));
-        plan.erase_all = json_get_bool(req, "erase_all", false);
-        plan.reset_after = json_get_bool(req, "reset_after", true);
-        plan.use_stub = json_get_bool(req, "stub", true);
-        json_get_u32(req, "baud", &plan.baud_rate);
+        /* ~7 KB: must not live on the MQTT/httpd task stack (it overflowed probe_mqtt). */
+        probe_flash_plan_t *plan = (probe_flash_plan_t *)calloc(1, sizeof(*plan));
+        if (!plan) {
+            cJSON_Delete(req);
+            return error_json(op, "out of memory");
+        }
+        plan->erase_all = json_get_bool(req, "erase_all", false);
+        plan->reset_after = json_get_bool(req, "reset_after", true);
+        plan->use_stub = json_get_bool(req, "stub", true);
+        json_get_u32(req, "baud", &plan->baud_rate);
 
         int n = cJSON_GetArraySize(files);
         if (n <= 0 || n > PROBE_MAX_PLAN_FILES) {
+            free(plan);
             cJSON_Delete(req);
             return error_json(op, "files array must have 1..8 entries");
         }
         for (int i = 0; i < n; ++i) {
             const cJSON *item = cJSON_GetArrayItem(files, i);
-            probe_plan_file_t *pf = &plan.files[i];
+            probe_plan_file_t *pf = &plan->files[i];
             const char *url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "url"));
             if (!cJSON_IsObject(item) || !json_get_u32(item, "offset", &pf->offset) || !url || !url[0]) {
+                free(plan);
                 cJSON_Delete(req);
                 return error_json(op, "each file needs offset and url");
             }
@@ -536,8 +567,11 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
             if (!lbl) lbl = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "label"));
             snprintf(pf->label, sizeof(pf->label), "%s", lbl ? lbl : "part.bin");
         }
-        plan.file_count = n;
-        if (probe_engine_flash_plan(&plan, err, sizeof(err)) != 0) {
+        plan->file_count = n;
+        const bool plan_reset_after = plan->reset_after;
+        const int prc = probe_engine_flash_plan(plan, err, sizeof(err));
+        free(plan);
+        if (prc != 0) {
             cJSON_Delete(req);
             return error_json(op, err);
         }
@@ -545,7 +579,7 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         cJSON_AddBoolToObject(res, "ok", true);
         cJSON_AddStringToObject(res, "op", op);
         cJSON_AddNumberToObject(res, "files_flashed", n);
-        cJSON_AddBoolToObject(res, "reset_after", plan.reset_after);
+        cJSON_AddBoolToObject(res, "reset_after", plan_reset_after);
     } else if (strcmp(op, "serial_send") == 0) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(req, "text"));
         if (!text) {
@@ -570,8 +604,13 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         const char *expect = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(req, "expect"));
         uint32_t timeout_ms = 2000;
         json_get_u32(req, "timeout_ms", &timeout_ms);
-        char reply[768];
-        if (probe_engine_serial_cmd(line, expect, timeout_ms, reply, sizeof(reply)) != 0) {
+        char *reply = (char *)malloc(768);
+        if (!reply) {
+            cJSON_Delete(req);
+            return error_json(op, "out of memory");
+        }
+        if (probe_engine_serial_cmd(line, expect, timeout_ms, reply, 768) != 0) {
+            free(reply);
             cJSON_Delete(req);
             return error_json(op, "serial_cmd timeout");
         }
@@ -579,6 +618,7 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         cJSON_AddBoolToObject(res, "ok", true);
         cJSON_AddStringToObject(res, "op", op);
         cJSON_AddStringToObject(res, "reply", reply);
+        free(reply);
     } else if (strcmp(op, "eh_wifi") == 0) {
         const cJSON *payload = cJSON_GetObjectItemCaseSensitive(req, "request");
         cJSON *built = NULL;
@@ -607,12 +647,14 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         }
         uint32_t timeout_ms = 6000;
         json_get_u32(req, "timeout_ms", &timeout_ms);
-        char reply_json[768];
-        int rc = probe_engine_eh_wifi(req_str, timeout_ms, reply_json, sizeof(reply_json));
+        char *reply_json = (char *)malloc(768);
+        int rc = reply_json ? probe_engine_eh_wifi(req_str, timeout_ms, reply_json, 768) : -1;
         free(req_str);
         if (rc != 0) {
+            const char *msg = reply_json ? "EH-WIFI command timed out" : "out of memory";
+            free(reply_json);
             cJSON_Delete(req);
-            return error_json(op, "EH-WIFI command timed out");
+            return error_json(op, msg);
         }
         res = cJSON_CreateObject();
         cJSON_AddBoolToObject(res, "ok", true);
@@ -623,6 +665,7 @@ char *probe_api_dispatch(const char *json_in, bool compact_mqtt)
         } else {
             cJSON_AddStringToObject(res, "response", reply_json);
         }
+        free(reply_json);
     } else if (strcmp(op, "logs") == 0) {
         uint64_t after = 0;
         const cJSON *ja = cJSON_GetObjectItemCaseSensitive(req, "after");
