@@ -689,6 +689,18 @@ int probe_engine_connect(bool use_stub, bool enter_boot_first, uint32_t target_b
     return 0;
 }
 
+/* True when the current loader session still answers. Targets without a wired RST line
+ * (e.g. M5Stack StopWatch) cannot be reset back to the ROM's 115200 sync once the stub
+ * runs at a higher baud, so a live session must be reused rather than re-synced. */
+static bool loader_session_alive(bool need_stub)
+{
+    if (!s_loader_connected || (need_stub && !s_target.stub_active)) {
+        return false;
+    }
+    uint8_t mac[6];
+    return esp_loader_read_mac(&s_loader, mac) == ESP_LOADER_SUCCESS;
+}
+
 static int ensure_loader_connected(bool need_stub, char *err, size_t err_len)
 {
     if (s_loader_connected && (!need_stub || s_target.stub_active)) {
@@ -1270,7 +1282,8 @@ int probe_engine_flash_plan(const probe_flash_plan_t *plan, char *err, size_t er
     }
 
     uint32_t baud = plan->baud_rate ? plan->baud_rate : s_pins.flash_baud;
-    if (probe_engine_connect(plan->use_stub, true, baud, NULL, err, err_len) != 0) {
+    if (!loader_session_alive(plan->use_stub) &&
+        probe_engine_connect(plan->use_stub, true, baud, NULL, err, err_len) != 0) {
         return -1;
     }
     if (plan->erase_all) {

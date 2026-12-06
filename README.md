@@ -88,7 +88,7 @@ All pins and baud rates can be reconfigured at runtime via `{"op":"pins",...}` (
 | `read_otadata` | `{"op":"read_otadata","offset":"0xf000"}` | Read 8 KB `otadata`, verify CRC32, decode active OTA slot |
 | `read_flash` | `{"op":"read_flash","offset":"0x8000","length":256}` | Read flash bytes as hex |
 | `erase_flash` / `erase_region` | `{"op":"erase_flash"}` | Full chip or 4 KB-aligned region erase |
-| `flash_url` | `{"op":"flash_url","offset":"0x20000","url":"...","sha256":"..."}` | Stream HTTP(S) binary directly into target flash with MD5 + SHA-256 verify |
+| `flash_url` | `{"op":"flash_url","offset":"0x20000","url":"...","sha256":"..."}` | Stream HTTP(S) binary directly into target flash with MD5 + SHA-256 verify; reuses a live loader session (from `probe`) instead of resetting the target, so targets without a wired RST line work |
 | `flash_plan` | `{"op":"flash_plan","erase_all":true,"reset_after":true,"files":[...]}` | Execute multi-file EspHub `devices_create` plan (supports `Authorization` header for private `nvs.bin`) |
 | `eh_wifi` | `{"op":"eh_wifi","wifi_op":"wifi.scan"}` | Send `EH-WIFI` JSON (`wifi.scan`, `wifi.join`, `wifi.status`) and return parsed reply |
 | `serial_cmd` / `serial_send` | `{"op":"serial_cmd","line":"version"}` | Send Launcher/app serial command and capture reply |
